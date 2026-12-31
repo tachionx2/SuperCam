@@ -37,6 +37,7 @@ public final class Recon {
     /** Load the OpenCV native library (Android name first, then the desktop build used by the tests). */
     public static synchronized void loadNative() {
         if (loaded) return;
+        try { System.loadLibrary("c++_shared"); } catch (Throwable e) { /* desktop, or already resolved by the linker */ }
         try { System.loadLibrary("opencv_java4"); } catch (UnsatisfiedLinkError e) { System.loadLibrary("opencv_java4100"); }
         loaded = true;
     }

@@ -4,7 +4,7 @@ import java.io.File; import java.util.*;
 /** T3Recon <folder of images> <out prefix> <quality 0-2> <object 0/1> [focalRel] [max images] */
 public class T3Recon {
     public static void main(String[] a) throws Exception {
-        Recon.loadNative(); Recon.DEBUG = true;
+        Recon.loadNative(); 
         File[] all = new File(a[0]).listFiles(); Arrays.sort(all); final ArrayList<File> fs = new ArrayList<File>();
         for (File f : all) { String n = f.getName().toLowerCase(); if (n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png")) fs.add(f); }
         int max = a.length > 5 ? Integer.parseInt(a[5]) : 999; while (fs.size() > max) fs.remove(fs.size() - 1);
