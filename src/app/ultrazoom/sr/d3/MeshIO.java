@@ -25,6 +25,45 @@ public final class MeshIO {
         } finally { o.close(); }
     }
 
+    /** GLB with a texture picture (JPEG bytes) instead of vertex colours: every triangle has its own three corners. */
+    public static void glbTex(TriMesh m, byte[] jpg, File f) throws IOException {
+        if (m.nrm == null) m.normals();
+        int n = m.tri.length, posLen = n * 12, nrmLen = n * 12, uvLen = n * 8, imgPad = (4 - jpg.length % 4) % 4, binLen = posLen + nrmLen + uvLen + jpg.length + imgPad;
+        float[] lo = {Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE}, hi = {-Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
+        ByteBuffer bin = ByteBuffer.allocate(binLen).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < n; i++) { int q = m.tri[i]; float x = m.v[q * 3], y = -m.v[q * 3 + 1], z = -m.v[q * 3 + 2]; bin.putFloat(x).putFloat(y).putFloat(z); lo[0] = Math.min(lo[0], x); lo[1] = Math.min(lo[1], y); lo[2] = Math.min(lo[2], z); hi[0] = Math.max(hi[0], x); hi[1] = Math.max(hi[1], y); hi[2] = Math.max(hi[2], z); }
+        for (int i = 0; i < n; i++) { int q = m.tri[i]; bin.putFloat(m.nrm[q * 3]).putFloat(-m.nrm[q * 3 + 1]).putFloat(-m.nrm[q * 3 + 2]); }
+        for (int i = 0; i < n; i++) bin.putFloat(m.uv[i * 2]).putFloat(m.uv[i * 2 + 1]);
+        bin.put(jpg); for (int i = 0; i < imgPad; i++) bin.put((byte) 0);
+        String json = String.format(Locale.US, "{\"asset\":{\"version\":\"2.0\",\"generator\":\"UltraZoom SR\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],"
+                + "\"images\":[{\"bufferView\":3,\"mimeType\":\"image/jpeg\"}],\"samplers\":[{\"magFilter\":9729,\"minFilter\":9729,\"wrapS\":33071,\"wrapT\":33071}],\"textures\":[{\"sampler\":0,\"source\":0}],"
+                + "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0,\"roughnessFactor\":0.9},\"doubleSided\":true}],"
+                + "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"material\":0}]}],"
+                + "\"buffers\":[{\"byteLength\":%d}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":%d,\"target\":34962},{\"buffer\":0,\"byteOffset\":%d,\"byteLength\":%d,\"target\":34962},{\"buffer\":0,\"byteOffset\":%d,\"byteLength\":%d,\"target\":34962},{\"buffer\":0,\"byteOffset\":%d,\"byteLength\":%d}],"
+                + "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":%d,\"type\":\"VEC3\",\"min\":[%.6g,%.6g,%.6g],\"max\":[%.6g,%.6g,%.6g]},{\"bufferView\":1,\"componentType\":5126,\"count\":%d,\"type\":\"VEC3\"},{\"bufferView\":2,\"componentType\":5126,\"count\":%d,\"type\":\"VEC2\"}]}",
+                binLen, posLen, posLen, nrmLen, posLen + nrmLen, uvLen, posLen + nrmLen + uvLen, jpg.length, n, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], n, n);
+        byte[] jb = json.getBytes("UTF-8"); int jpad = (4 - jb.length % 4) % 4, total = 12 + 8 + jb.length + jpad + 8 + binLen;
+        OutputStream o = new BufferedOutputStream(new FileOutputStream(f), 1 << 16);
+        try {
+            ByteBuffer h = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN); h.putInt(0x46546C67).putInt(2).putInt(total).putInt(jb.length + jpad).putInt(0x4E4F534A); o.write(h.array());
+            o.write(jb); for (int i = 0; i < jpad; i++) o.write(' ');
+            h = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN); h.putInt(binLen).putInt(0x004E4942); o.write(h.array()); o.write(bin.array());
+        } finally { o.close(); }
+    }
+
+    /** OBJ with texture coordinates; `base` is the common name of the three files (base.obj, base.mtl, base.jpg): this writes the .obj and the .mtl. */
+    public static void objTex(TriMesh m, String base, File obj, File mtl) throws IOException {
+        OutputStream o = new BufferedOutputStream(new FileOutputStream(mtl), 1 << 12);
+        try { o.write(("newmtl scan\nKa 1 1 1\nKd 1 1 1\nKs 0 0 0\nillum 1\nmap_Kd " + base + ".jpg\n").getBytes("US-ASCII")); } finally { o.close(); }
+        o = new BufferedOutputStream(new FileOutputStream(obj), 1 << 16);
+        try {
+            StringBuilder s = new StringBuilder(); o.write(("# UltraZoom SR\nmtllib " + base + ".mtl\nusemtl scan\n").getBytes("US-ASCII"));
+            for (int i = 0; i < m.nv(); i++) { s.setLength(0); s.append(String.format(Locale.US, "v %.6g %.6g %.6g\n", m.v[i * 3], m.v[i * 3 + 1], m.v[i * 3 + 2])); o.write(s.toString().getBytes("US-ASCII")); }
+            for (int i = 0; i < m.tri.length; i++) { s.setLength(0); s.append(String.format(Locale.US, "vt %.5f %.5f\n", m.uv[i * 2], 1 - m.uv[i * 2 + 1])); o.write(s.toString().getBytes("US-ASCII")); }
+            for (int t = 0; t < m.tri.length; t += 3) { s.setLength(0); s.append("f ").append(m.tri[t] + 1).append('/').append(t + 1).append(' ').append(m.tri[t + 1] + 1).append('/').append(t + 2).append(' ').append(m.tri[t + 2] + 1).append('/').append(t + 3).append('\n'); o.write(s.toString().getBytes("US-ASCII")); }
+        } finally { o.close(); }
+    }
+
     public static void obj(TriMesh m, File f) throws IOException {
         OutputStream o = new BufferedOutputStream(new FileOutputStream(f), 1 << 16);
         try {

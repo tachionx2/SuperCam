@@ -57,12 +57,23 @@ public final class Recon {
         public int quality = 1;        // 0 fast, 1 normal, 2 high
         public boolean object = true;  // true: reconstruct what the cameras frame; false: the whole scene
         public double focalRel = 0;    // focal length / longer image side if known (e.g. from EXIF), 0 = estimate
+        /** Optional, per picture: orientation of the camera when it was taken (camera axes -> world with z up, 9 numbers, row-major) from the phone's rotation sensor; null entries allowed. */
+        public double[][] gyro;
     }
 
     public static final class Result {
         public TriMesh mesh; public int images, registered, points, depthViews; public double rms, focalRel, k1;
         public float[] sparse; public int[] sparseCol; public double[] centres;   // sparse cloud and camera centres (same frame as the mesh)
         public final StringBuilder log = new StringBuilder(); public String error;
+        /** Per picture: rotation (9, row-major) and translation of the camera, x_cam = R X + t; null when the picture was not placed. */
+        public double[][] camR, camT; public double f, cx, cy; public int W, H; public boolean upright;
+        /** Rotate the whole result (mesh, sparse cloud, cameras) by the rotation M (9, row-major): X' = M X. */
+        public void rotate(double[] M) {
+            if (mesh != null) { rot(mesh.v, M); mesh.normals(); } if (sparse != null) rot(sparse, M);
+            if (centres != null) for (int i = 0; i < centres.length; i += 3) { double[] c = mv(M, new double[]{centres[i], centres[i + 1], centres[i + 2]}); centres[i] = c[0]; centres[i + 1] = c[1]; centres[i + 2] = c[2]; }
+            if (camR != null) for (int i = 0; i < camR.length; i++) if (camR[i] != null) camR[i] = mulT(camR[i], M);
+        }
+        private static void rot(float[] v, double[] M) { for (int i = 0; i < v.length; i += 3) { double x = v[i], y = v[i + 1], z = v[i + 2]; v[i] = (float) (M[0] * x + M[1] * y + M[2] * z); v[i + 1] = (float) (M[3] * x + M[4] * y + M[5] * z); v[i + 2] = (float) (M[6] * x + M[7] * y + M[8] * z); } }
     }
 
     private static final class Cancel extends RuntimeException { }
@@ -77,7 +88,7 @@ public final class Recon {
     private static Mat kMat(double f, double cx, double cy) { return mat3(new double[]{f, 0, cx, 0, f, cy, 0, 0, 1}); }
 
     // ------------------------------------------------------------------ reconstruction state
-    private static final class Img { int n; float[] x, y; int[] col; Mat desc; int[] track; boolean reg, failed; double[] cam = new double[6]; }
+    private static final class Img { int n, tries, failC; float[] x, y; int[] col; Mat desc; int[] track; boolean reg, failed; double[] cam = new double[6]; }
     private static final class Pair { int a, b; int[] ia, ib; int inl; double hRatio; }
     private static final class Track { int n; int[] img, kp; boolean has; double[] X = new double[3]; boolean[] used; }
 
@@ -114,7 +125,13 @@ public final class Recon {
         final double cx = W / 2.0, cy = H / 2.0, LONG = Math.max(W, H); W0 = W; H0 = H;
         // ---------- 2. matching and geometric verification
         ArrayList<int[]> cand = new ArrayList<int[]>(); int win = N <= 36 ? N : 10;
-        for (int a = 0; a < N; a++) for (int b = a + 1; b < N; b++) if (b - a <= win || (N > 36 && (b - a) >= N - 4)) cand.add(new int[]{a, b});
+        int skipped = 0;
+        for (int a = 0; a < N; a++) for (int b = a + 1; b < N; b++) {
+            double ang = par.gyro != null && par.gyro[a] != null && par.gyro[b] != null ? viewAngle(par.gyro[a], par.gyro[b]) : -1;   // between the viewing directions: turning the phone about its lens does not matter
+            if (ang > 75) { skipped++; continue; }   // the phone was turned too far between the two pictures for them to show the same things
+            if (b - a <= win || (N > 36 && (b - a) >= N - 4) || (ang >= 0 && ang < 28)) cand.add(new int[]{a, b});
+        }
+        if (skipped > 0) res.log.append(skipped).append(" pairs skipped by the rotation sensor\n");
         ArrayList<Pair> pairs = new ArrayList<Pair>(); DescriptorMatcher matcher = DescriptorMatcher.create(DescriptorMatcher.FLANNBASED);
         for (int pi = 0; pi < cand.size(); pi++) {
             if (pi % 4 == 0) tick(pg, "matching", pi / (float) cand.size(), pairs.size() + " ok");
@@ -162,6 +179,17 @@ public final class Recon {
         for (Pair p : pairs) { if (p.inl < 50) continue; double s = p.inl * Math.min(1.0, (1 - p.hRatio) * 3.0); if (s > bestScore) { bestScore = s; init = p; } }
         if (init == null) { for (Pair p : pairs) if (init == null || p.inl > init.inl) init = p; }
         double[] fc = par.focalRel > 0 ? new double[]{par.focalRel} : new double[]{0.7, 0.85, 1.0, 1.2, 1.5, 2.0}; double f = 0; double[] bestR = null, bestT = null; int bestIn = -1;
+        if (fc.length > 1) {   // unknown focal: the candidate on which the best pairs agree most (one pair alone is easily fooled)
+            ArrayList<Pair> top = new ArrayList<Pair>(pairs); java.util.Collections.sort(top, new java.util.Comparator<Pair>() { public int compare(Pair x, Pair y) { return Double.compare(y.inl * Math.min(1.0, (1 - y.hRatio) * 3.0), x.inl * Math.min(1.0, (1 - x.hRatio) * 3.0)); } });
+            double[] vote = new double[fc.length]; int np2 = Math.min(6, top.size());
+            for (int pi = 0; pi < np2; pi++) { Pair p = top.get(pi); Point[] ua = new Point[p.inl], ub = new Point[p.inl]; for (int k = 0; k < p.inl; k++) { ua[k] = new Point(im[p.a].x[p.ia[k]], im[p.a].y[p.ia[k]]); ub[k] = new Point(im[p.b].x[p.ib[k]], im[p.b].y[p.ib[k]]); }
+                MatOfPoint2f xa = new MatOfPoint2f(ua), xb = new MatOfPoint2f(ub);
+                for (int c = 0; c < fc.length; c++) { Mat K = kMat(fc[c] * LONG, cx, cy), mask = new Mat(), R = new Mat(), t = new Mat(); Mat E = Calib3d.findEssentialMat(xa, xb, K, Calib3d.RANSAC, 0.999, 1.0 * LONG / 1600, 2000, mask);
+                    if (!E.empty() && E.rows() == 3) vote[c] += Calib3d.recoverPose(E, xa, xb, K, R, t, mask) / (double) p.inl; K.release(); mask.release(); R.release(); t.release(); E.release(); }
+                xa.release(); xb.release(); }
+            int bc = 0; for (int c = 1; c < fc.length; c++) if (vote[c] > vote[bc] * 1.01) bc = c;   // ties go to the shorter focal
+            fc = new double[]{fc[bc]};
+        }
         Point[] qa = new Point[init.inl], qb = new Point[init.inl]; for (int k = 0; k < init.inl; k++) { qa[k] = new Point(im[init.a].x[init.ia[k]], im[init.a].y[init.ia[k]]); qb[k] = new Point(im[init.b].x[init.ib[k]], im[init.b].y[init.ib[k]]); }
         MatOfPoint2f ma = new MatOfPoint2f(qa), mb = new MatOfPoint2f(qb);
         for (double fr : fc) {
@@ -185,14 +213,16 @@ public final class Recon {
         for (;;) {
             tick(pg, "cameras", order.size() / (float) N, order.size() + "/" + N);
             int best = -1, bc = 0;
-            for (int i = 0; i < N; i++) { Img q = im[i]; if (q.reg || q.failed || q.n == 0) continue; int c = 0; for (int k = 0; k < q.n; k++) { int ti = q.track[k]; if (ti >= 0 && tracks.get(ti).has) c++; } if (c > bc) { bc = c; best = i; } }
+            for (int i = 0; i < N; i++) { Img q = im[i]; if (q.reg || q.n == 0) continue; int c = 0; for (int k = 0; k < q.n; k++) { int ti = q.track[k]; if (ti >= 0 && tracks.get(ti).has) c++; }
+                if (q.failed && (q.tries >= 3 || c < q.failC * 1.3 + 10)) continue;   // a picture that could not be placed gets another chance once more of the scene is known
+                if (c > bc) { bc = c; best = i; } }
             if (best < 0 || bc < 15) break;
             Img q = im[best]; Point3[] o3 = new Point3[bc]; Point[] o2 = new Point[bc]; int[] ok = new int[bc]; int c = 0;
             for (int k = 0; k < q.n; k++) { int ti = q.track[k]; if (ti >= 0 && tracks.get(ti).has) { double[] X = tracks.get(ti).X; o3[c] = new Point3(X[0], X[1], X[2]); o2[c] = new Point(q.x[k], q.y[k]); ok[c++] = k; } }
             MatOfPoint3f m3 = new MatOfPoint3f(o3); MatOfPoint2f m2 = new MatOfPoint2f(o2); Mat K = kMat(intr[0], cx, cy), rv = new Mat(), tv = new Mat(), inl = new Mat(); MatOfDouble dist = new MatOfDouble(intr[1], 0, 0, 0);
             boolean okp = false; try { okp = Calib3d.solvePnPRansac(m3, m2, K, dist, rv, tv, false, 400, (float) (4.0 * LONG / 1600), 0.999, inl, Calib3d.SOLVEPNP_EPNP); } catch (Throwable t) { okp = false; }
             int ni = okp ? inl.rows() : 0;
-            if (ni < 12) { q.failed = true; res.log.append("image ").append(best + 1).append(": not registered (").append(ni).append(" of ").append(bc).append(")\n"); }
+            if (ni < 12) { q.failed = true; q.tries++; q.failC = bc; res.log.append("image ").append(best + 1).append(": not registered (").append(ni).append(" of ").append(bc).append(")\n"); }
             else {
                 double[] r = arr(rv), t = arr(tv); q.cam = new double[]{r[0], r[1], r[2], t[0], t[1], t[2]}; q.reg = true; order.add(best);
                 int[] ii = new int[ni]; inl.get(0, 0, ii); for (int j = 0; j < ni; j++) { int k = ok[ii[j]]; Track tr = tracks.get(q.track[k]); for (int u = 0; u < tr.n; u++) if (tr.img[u] == best) tr.used[u] = true; }
@@ -250,10 +280,46 @@ public final class Recon {
         TriMesh m = vol.mesh(2); if (m.nt() < 200) m = vol.mesh(1);
         if (m.nt() == 0) { res.error = "nosurface"; return res; }
         m = m.largeComponents(par.object ? 0.08 : 0.01); m.smooth(1); m = m.limit(par.quality == 0 ? 250000 : par.quality == 1 ? 500000 : 900000); m.normals();
-        res.mesh = m; res.log.append(String.format(Locale.US, "volume %dx%dx%d, mesh %d triangles\n", vol.nx, vol.ny, vol.nz, m.nt()));
+        res.camR = new double[N][]; res.camT = new double[N][]; res.f = intr[0]; res.k1 = intr[1]; res.cx = intr[2]; res.cy = intr[3]; res.W = W; res.H = H;
+        for (int o : order) { double[] cm = im[o].cam; res.camR[o] = Ba.rot(cm[0], cm[1], cm[2]); res.camT[o] = new double[]{cm[3], cm[4], cm[5]}; }
+        res.mesh = m;
+        if (par.gyro != null) { double[] M = upright(res.camR, par.gyro, res.log); if (M != null) { res.rotate(M); res.upright = true; } }
+        res.log.append(String.format(Locale.US, "volume %dx%dx%d, mesh %d triangles\n", vol.nx, vol.ny, vol.nz, m.nt()));
         tick(pg, "done", 1f, "");
         return res;
     }
+
+    /** Angle in degrees between the viewing directions (third column) of two camera -> world rotations. */
+    static double viewAngle(double[] A, double[] B) { return Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, A[2] * B[2] + A[5] * B[5] + A[8] * B[8])))); }
+
+    /** Angle in degrees between two orientations (rotation matrices). */
+    static double angle(double[] A, double[] B) { double tr = 0; for (int i = 0; i < 9; i++) tr += A[i] * B[i]; return Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, (tr - 1) / 2)))); }
+
+    /**
+     * Rotation that stands the model up, from the phone's rotation sensor: every placed camera says "model -> world" = S_i R_i; they are
+     * averaged, and the result is refused (null) when they disagree by more than 12 degrees on average (sensor drift or a wrong axis convention).
+     * The returned frame has x to the right, y down (gravity), z along the horizontal direction in which the first camera looks.
+     */
+    public static double[] upright(double[][] camR, double[][] gyro, StringBuilder log) {
+        double[] sum = new double[9]; int n = 0, first = -1;
+        for (int i = 0; i < camR.length; i++) if (camR[i] != null && gyro[i] != null) { double[] q = mul(gyro[i], camR[i]); for (int k = 0; k < 9; k++) sum[k] += q[k]; n++; if (first < 0) first = i; }
+        if (n < 3) return null;
+        double[] Q = sum; for (int k = 0; k < 9; k++) Q[k] /= n;
+        for (int it = 0; it < 30; it++) {   // nearest rotation to the average (polar decomposition by Newton iteration)
+            double det = Q[0] * (Q[4] * Q[8] - Q[5] * Q[7]) - Q[1] * (Q[3] * Q[8] - Q[5] * Q[6]) + Q[2] * (Q[3] * Q[7] - Q[4] * Q[6]); if (Math.abs(det) < 1e-9) return null;
+            double[] it9 = {(Q[4] * Q[8] - Q[5] * Q[7]) / det, (Q[5] * Q[6] - Q[3] * Q[8]) / det, (Q[3] * Q[7] - Q[4] * Q[6]) / det, (Q[2] * Q[7] - Q[1] * Q[8]) / det, (Q[0] * Q[8] - Q[2] * Q[6]) / det, (Q[1] * Q[6] - Q[0] * Q[7]) / det, (Q[1] * Q[5] - Q[2] * Q[4]) / det, (Q[2] * Q[3] - Q[0] * Q[5]) / det, (Q[0] * Q[4] - Q[1] * Q[3]) / det};   // inverse transposed
+            for (int k = 0; k < 9; k++) Q[k] = 0.5 * (Q[k] + it9[k]);
+        }
+        double dev = 0; for (int i = 0; i < camR.length; i++) if (camR[i] != null && gyro[i] != null) dev += angle(mul(gyro[i], camR[i]), Q); dev /= n;
+        if (log != null) log.append(String.format(Locale.US, "rotation sensor: %d pictures, agreement %.1f deg%s\n", n, dev, dev > 12 ? " (not used)" : ""));
+        if (dev > 12) return null;
+        double[] fw = mv(Q, new double[]{camR[first][6], camR[first][7], camR[first][8]});   // viewing direction of the first camera, in the world
+        double hn = Math.hypot(fw[0], fw[1]); double[] z = hn < 0.2 ? new double[]{0, 1, 0} : new double[]{fw[0] / hn, fw[1] / hn, 0}, y = {0, 0, -1}, x = {y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0]};
+        return mul(new double[]{x[0], x[1], x[2], y[0], y[1], y[2], z[0], z[1], z[2]}, Q);
+    }
+
+    /** The same turn that the reconstruction applied to a picture whose sides are swapped with respect to the first one. */
+    public static Mat oriented(Mat m, int W, int H) { return turn(m, W, H); }
 
     private static boolean isNeighbourSoon(int q, ArrayList<Integer> base, int bi) { for (int k = bi + 1; k < Math.min(base.size(), bi + 3); k++) if (base.get(k) == q) return true; return false; }
 

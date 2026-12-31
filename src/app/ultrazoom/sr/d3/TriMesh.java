@@ -1,5 +1,6 @@
 package app.ultrazoom.sr.d3;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 
 /** Indexed triangle mesh with one colour per vertex. */
@@ -8,6 +9,9 @@ public final class TriMesh {
     public int[] col;      // 0xRRGGBB per vertex
     public int[] tri;      // three vertex indices per triangle
     public float[] nrm;    // unit normal per vertex (see normals())
+    public float[] uv;     // optional texture: six numbers per triangle (u, v of its three corners, 0..1, v downwards)
+    public int[] tex;      // optional texture picture, 0xRRGGBB, texW x texW
+    public int texW;
 
     public TriMesh(float[] v, int[] col, int[] tri) { this.v = v; this.col = col; this.tri = tri; }
     public int nv() { return v.length / 3; }
@@ -95,6 +99,33 @@ public final class TriMesh {
     }
 
     public void scale(float s) { for (int i = 0; i < v.length; i++) v[i] *= s; }
+
+    public TriMesh copy() { TriMesh m = new TriMesh(v.clone(), col.clone(), tri.clone()); if (nrm != null) m.nrm = nrm.clone(); m.uv = uv; m.tex = tex; m.texW = texW; return m; }
+
+    /** Number of open edges (edges that belong to one triangle only): 0 for a closed surface. */
+    public int openEdges() { LongMap e = new LongMap(tri.length * 2); int n = 0; for (int t = 0; t < tri.length; t += 3) for (int k = 0; k < 3; k++) e.put(((long) tri[t + k] << 32) | tri[t + (k + 1) % 3], 1); for (int t = 0; t < tri.length; t += 3) for (int k = 0; k < 3; k++) if (e.get(((long) tri[t + (k + 1) % 3] << 32) | tri[t + k]) < 0) n++; return n; }
+
+    /** Close the holes whose rim has at most maxRim edges, with a fan of triangles around the centre of the rim. Returns the number of holes closed. */
+    public int fillHoles(int maxRim) {
+        LongMap e = new LongMap(tri.length * 2); for (int t = 0; t < tri.length; t += 3) for (int k = 0; k < 3; k++) e.put(((long) tri[t + k] << 32) | tri[t + (k + 1) % 3], 1);
+        int nv = nv(); int[] next = new int[nv]; Arrays.fill(next, -1); byte[] outs = new byte[nv];
+        for (int t = 0; t < tri.length; t += 3) for (int k = 0; k < 3; k++) { int a = tri[t + k], b = tri[t + (k + 1) % 3]; if (e.get(((long) b << 32) | a) < 0) { next[a] = b; if (outs[a] < 2) outs[a]++; } }
+        ArrayList<int[]> loops = new ArrayList<int[]>(); boolean[] seen = new boolean[nv]; int[] buf = new int[maxRim + 1]; int addV = 0, addT = 0;
+        for (int s0 = 0; s0 < nv; s0++) {
+            if (next[s0] < 0 || seen[s0]) continue; int n = 0, a = s0; boolean ok = true;
+            while (true) { if (seen[a] || outs[a] != 1 || n > maxRim) { ok = false; break; } seen[a] = true; if (n <= maxRim) buf[n] = a; n++; a = next[a]; if (a < 0) { ok = false; break; } if (a == s0) break; }
+            if (!ok) { int g = 0; a = s0; while (a >= 0 && !seen[a] && g++ < 1000000) { seen[a] = true; a = next[a]; } continue; }   // too long or tangled: left open
+            if (n < 3) continue; loops.add(Arrays.copyOf(buf, n)); addV++; addT += n;
+        }
+        if (loops.isEmpty()) return 0;
+        float[] v2 = Arrays.copyOf(v, v.length + addV * 3); int[] c2 = Arrays.copyOf(col, col.length + addV), t2 = Arrays.copyOf(tri, tri.length + addT * 3); int vi = nv, ti = tri.length;
+        for (int[] lp : loops) { double x = 0, y = 0, z = 0; long r = 0, g = 0, b = 0;
+            for (int a : lp) { x += v[a * 3]; y += v[a * 3 + 1]; z += v[a * 3 + 2]; r += (col[a] >> 16) & 255; g += (col[a] >> 8) & 255; b += col[a] & 255; }
+            int n = lp.length; v2[vi * 3] = (float) (x / n); v2[vi * 3 + 1] = (float) (y / n); v2[vi * 3 + 2] = (float) (z / n); c2[vi] = (int) (r / n) << 16 | (int) (g / n) << 8 | (int) (b / n);
+            for (int k = 0; k < n; k++) { t2[ti++] = lp[(k + 1) % n]; t2[ti++] = lp[k]; t2[ti++] = vi; }   // rim edge a->b belongs to a triangle (a, b, x): the new one runs the other way
+            vi++; }
+        v = v2; col = c2; tri = t2; nrm = null; uv = null; tex = null; return loops.size();
+    }
 
     /** Open-addressing map from long keys to non-negative ints. */
     static final class LongMap {

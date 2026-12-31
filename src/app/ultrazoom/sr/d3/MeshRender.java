@@ -26,13 +26,14 @@ public final class MeshRender {
             int minX = (int) Math.max(0, Math.floor(Math.min(x0, Math.min(x1, x2)))), maxX = (int) Math.min(W - 1, Math.ceil(Math.max(x0, Math.max(x1, x2)))), minY = (int) Math.max(0, Math.floor(Math.min(y0, Math.min(y1, y2)))), maxY = (int) Math.min(H - 1, Math.ceil(Math.max(y0, Math.max(y1, y2))));
             if (minX > maxX || minY > maxY) continue;
             float area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0); if (Math.abs(area) < 1e-9f) continue; float inv = 1 / area;
-            int ca = m.col[a], cb = m.col[bb], cc = m.col[c];
+            int ca = m.col[a], cb = m.col[bb], cc = m.col[c]; boolean tx = m.uv != null && m.tex != null && mode != 1; int ub = t * 2, TW = m.texW;
             for (int y = minY; y <= maxY; y++) for (int x = minX; x <= maxX; x++) {
                 float w1 = ((x - x0) * (y2 - y0) - (x2 - x0) * (y - y0)) * inv, w2 = ((x1 - x0) * (y - y0) - (x - x0) * (y1 - y0)) * inv, w0 = 1 - w1 - w2;
                 if (w0 < -1e-4f || w1 < -1e-4f || w2 < -1e-4f) continue;
                 float z = w0 * pz[a] + w1 * pz[bb] + w2 * pz[c]; int q = y * W + x; if (z <= zb[q]) continue; zb[q] = z;
                 float l = mode == 2 ? 1 : w0 * sh[a] + w1 * sh[bb] + w2 * sh[c]; int r, g, bl;
                 if (mode == 1) { r = g = bl = (int) (215 * l); }
+                else if (tx) { int tu = (int) ((w0 * m.uv[ub] + w1 * m.uv[ub + 2] + w2 * m.uv[ub + 4]) * TW), tvv = (int) ((w0 * m.uv[ub + 1] + w1 * m.uv[ub + 3] + w2 * m.uv[ub + 5]) * TW); int cq = m.tex[Math.max(0, Math.min(TW - 1, tvv)) * TW + Math.max(0, Math.min(TW - 1, tu))]; r = (int) (((cq >> 16) & 255) * l); g = (int) (((cq >> 8) & 255) * l); bl = (int) ((cq & 255) * l); }
                 else { r = (int) ((w0 * ((ca >> 16) & 255) + w1 * ((cb >> 16) & 255) + w2 * ((cc >> 16) & 255)) * l); g = (int) ((w0 * ((ca >> 8) & 255) + w1 * ((cb >> 8) & 255) + w2 * ((cc >> 8) & 255)) * l); bl = (int) ((w0 * (ca & 255) + w1 * (cb & 255) + w2 * (cc & 255)) * l); }
                 out[q] = 0xFF000000 | Math.min(255, r) << 16 | Math.min(255, g) << 8 | Math.min(255, bl);
             }

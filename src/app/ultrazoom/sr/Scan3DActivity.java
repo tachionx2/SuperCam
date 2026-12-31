@@ -37,6 +37,7 @@ import java.util.Locale;
 import app.ultrazoom.sr.d3.MeshIO;
 import app.ultrazoom.sr.d3.MeshRender;
 import app.ultrazoom.sr.d3.Recon;
+import app.ultrazoom.sr.d3.Texture;
 import app.ultrazoom.sr.d3.TriMesh;
 
 /**
@@ -44,18 +45,21 @@ import app.ultrazoom.sr.d3.TriMesh;
  * model, measure on it, export it. Everything is computed on the phone.
  */
 public class Scan3DActivity extends Activity {
-    private static final int RC_PHOTOS = 1, RC_VIDEO = 2;
+    private static final int RC_PHOTOS = 1, RC_VIDEO = 2, RC_CAPTURE = 3;
     private static final String[] Q_EN = {"FAST", "NORMAL", "HIGH"}, Q_IT = {"RAPIDA", "NORMALE", "ALTA"};
     /** The last model survives leaving and reopening this screen (same app session). */
-    private static TriMesh keepMesh; private static String keepInfo; private static double keepUnit;
+    private static TriMesh keepMesh, keepOrig; private static String keepInfo; private static double keepUnit; private static Recon.Result keepRes; private static Recon.Source keepSrc;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private SView view; private Ui.LedButton qBtn, kBtn, goBtn, viewBtn, measBtn, expBtn, infoBtn;
+    private SView view; private Ui.LedButton qBtn, kBtn, goBtn, viewBtn, measBtn, refBtn, expBtn, infoBtn;
     private final ArrayList<Uri> photos = new ArrayList<Uri>(); private final ArrayList<File> frames = new ArrayList<File>();
     private int quality = 1, vmode; private boolean object = true, nativeOk, measuring; private volatile boolean working, cancel;
     private double focalHint, unit;   // unit: metres for one model unit (0 = not calibrated yet)
     private int turn;                 // quarter turns to bring the model upright (from the orientation of the first picture)
-    private TriMesh mesh, fine, coarse; private String info = "";
+    private TriMesh mesh, fine, coarse, orig; private String info = "";
+    private double[][] gyro;          // per picture of a guided session: camera -> world from the rotation sensor (null entries allowed)
+    private Recon.Result lastRes; private Recon.Source lastSrc;   // cameras and pictures of the current model, for the texture
+    private int polyTarget, smoothN, holeRim;   // refinement applied to the original result (0 = none)
     private String stage = "", detail = ""; private float frac;
     private float yaw, pitch, zoom = 1, panX, panY; private volatile int gen; private Bitmap frame;
     private float[] zbuf; private int zw, zh; private float zyaw, zpitch, zzoom, zpx, zpy;   // z-buffer of the picture on screen, for picking
@@ -69,8 +73,8 @@ public class Scan3DActivity extends Activity {
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(Ui.bg);
         LinearLayout top = new LinearLayout(this);
         top.addView(btn("◄", "CAM", new Runnable() { public void run() { onBackPressed(); } }), lp(0, Ui.dp(40), 1));
-        top.addView(btn(Ui.s("OPEN", "APRI"), Ui.s("PHOTOS", "FOTO"), new Runnable() { public void run() { pick(RC_PHOTOS); } }), lp(0, Ui.dp(40), 1.3f));
-        top.addView(btn(Ui.s("OPEN", "APRI"), "VIDEO", new Runnable() { public void run() { pick(RC_VIDEO); } }), lp(0, Ui.dp(40), 1.3f));
+        top.addView(btn(Ui.s("NEW", "NUOVA"), Ui.s("CAPTURE", "RIPRESA"), new Runnable() { public void run() { capture(); } }), lp(0, Ui.dp(40), 1.5f));
+        top.addView(btn(Ui.s("OPEN", "APRI"), "…", new Runnable() { public void run() { openDialog(); } }), lp(0, Ui.dp(40), 1.1f));
         top.addView(btn("", "?", new Runnable() { public void run() { guide(); } }), lp(0, Ui.dp(40), 0.7f));
         root.addView(top, lp(-1, -2, 0));
         view = new SView(); root.addView(view, lp(-1, 0, 1));
@@ -83,13 +87,14 @@ public class Scan3DActivity extends Activity {
         LinearLayout r2 = new LinearLayout(this);
         viewBtn = btn(Ui.s("VIEW", "VISTA"), "", new Runnable() { public void run() { if (mesh == null) return; vmode = (vmode + 1) % 3; refresh(); render(false); } });
         measBtn = btn(Ui.s("MEASURE", "MISURA"), "", new Runnable() { public void run() { if (mesh == null || working) return; measuring = !measuring; pA = pB = null; refresh(); view.invalidate(); } });
+        refBtn = btn(Ui.s("REFINE", "RIFINISCI"), "", new Runnable() { public void run() { refineDialog(); } });
         expBtn = btn(Ui.s("EXPORT", "ESPORTA"), "", new Runnable() { public void run() { export(); } });
         infoBtn = btn("INFO", "", new Runnable() { public void run() { if (info.length() > 0) text("INFO", info); } });
-        r2.addView(viewBtn, lp(0, Ui.dp(46), 1)); r2.addView(measBtn, lp(0, Ui.dp(46), 1)); r2.addView(expBtn, lp(0, Ui.dp(46), 1)); r2.addView(infoBtn, lp(0, Ui.dp(46), 0.8f));
+        r2.addView(viewBtn, lp(0, Ui.dp(46), 1)); r2.addView(measBtn, lp(0, Ui.dp(46), 1)); r2.addView(refBtn, lp(0, Ui.dp(46), 1.1f)); r2.addView(expBtn, lp(0, Ui.dp(46), 1)); r2.addView(infoBtn, lp(0, Ui.dp(46), 0.6f));
         root.addView(r2, lp(-1, -2, 0));
         setContentView(root);
         try { Recon.loadNative(); nativeOk = true; } catch (Throwable t) { nativeOk = false; }
-        if (keepMesh != null) { info = keepInfo == null ? "" : keepInfo; unit = keepUnit; setMesh(keepMesh); }
+        if (keepMesh != null) { info = keepInfo == null ? "" : keepInfo; unit = keepUnit; orig = keepOrig; lastRes = keepRes; lastSrc = keepSrc; setMesh(keepMesh); }
         refresh();
     }
 
@@ -109,7 +114,7 @@ public class Scan3DActivity extends Activity {
         goBtn.caption = working ? "" : "3D"; goBtn.set(working ? "STOP" : Ui.s("START", "AVVIA"), working || (sourceCount() >= 3 && nativeOk && mesh == null));
         viewBtn.set(mesh == null ? "—" : vmode == 0 ? Ui.s("COLOUR", "COLORE") : vmode == 1 ? Ui.s("SHAPE", "FORMA") : Ui.s("FLAT", "PIATTO"), false);
         measBtn.set(mesh == null ? "—" : measuring ? Ui.s("ON", "ATTIVA") : unit > 0 ? Ui.s("READY", "PRONTA") : Ui.s("SET", "TARARE"), measuring);
-        expBtn.set(mesh == null ? "—" : "GLB PLY…", false); infoBtn.set(info.length() > 0 ? "≡" : "—", false);
+        expBtn.set(mesh == null ? "—" : "GLB PLY…", false); refBtn.set(mesh == null ? "—" : mesh.uv != null ? "TEXTURE ✓" : (mesh.nt() >= 10000 ? mesh.nt() / 1000 + "k" : String.valueOf(mesh.nt())) + Ui.s(" tri", " tri"), mesh != null && mesh.uv != null); infoBtn.set(info.length() > 0 ? "≡" : "—", false);
         goBtn.invalidate(); view.invalidate();
     }
 
@@ -123,14 +128,67 @@ public class Scan3DActivity extends Activity {
 
     @Override protected void onActivityResult(int rc, int res, Intent data) {
         if (res != RESULT_OK || data == null) return;
+        if (rc == RC_CAPTURE) { String d = data.getStringExtra("dir"); if (d != null && loadSession(new File(d)) && data.getBooleanExtra("build", false)) start(); return; }
         if (rc == RC_PHOTOS) {
-            photos.clear(); frames.clear(); ClipData cd = data.getClipData();
+            gyro = null; photos.clear(); frames.clear(); ClipData cd = data.getClipData();
             if (cd != null) for (int i = 0; i < cd.getItemCount(); i++) { Uri u = cd.getItemAt(i).getUri(); if (u != null) photos.add(u); }
             else if (data.getData() != null) photos.add(data.getData());
             readExif(); dropModel();
             say(photos.size() < 3 ? Ui.s("Pick at least 3 pictures (20-60 work best): keep a finger on the first one, then tap the others", "Scegli almeno 3 foto (meglio 20-60): tieni premuta la prima, poi tocca le altre")
                     : photos.size() + Ui.s(" pictures ready. Press START.", " foto pronte. Premi AVVIA."));
-        } else if (rc == RC_VIDEO && data.getData() != null) { photos.clear(); frames.clear(); dropModel(); extract(data.getData()); }
+        } else if (rc == RC_VIDEO && data.getData() != null) { gyro = null; photos.clear(); frames.clear(); dropModel(); extract(data.getData()); }
+    }
+
+    // ------------------------------------------------------------------ guided capture and stored sessions
+    private void capture() {
+        if (working) return;
+        final String[] items = new String[6]; for (int i = 0; i < 6; i++) items[i] = Capture3DActivity.name(SCHEMES[i]) + "\n" + Capture3DActivity.describe(SCHEMES[i]);
+        new AlertDialog.Builder(this).setTitle(Ui.s("What are you scanning?", "Cosa vuoi riprendere?")).setItems(items, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+            try { Intent i = new Intent(Scan3DActivity.this, Capture3DActivity.class); i.putExtra("scheme", SCHEMES[w]); startActivityForResult(i, RC_CAPTURE); } catch (Throwable t) { say(String.valueOf(t.getMessage())); }
+        } }).show();
+    }
+    private static final int[] SCHEMES = {Capture3DActivity.ORBIT, Capture3DActivity.SPIRAL, Capture3DActivity.ARC, Capture3DActivity.FACADE, Capture3DActivity.ROOM, Capture3DActivity.FREE};
+
+    private void openDialog() {
+        if (working) return;
+        new AlertDialog.Builder(this).setTitle(Ui.s("Open", "Apri")).setItems(new String[]{Ui.s("Sessions shot with the guide (stored in the app)", "Riprese fatte con la guida (conservate nell'app)"), Ui.s("Photos from the gallery", "Foto dalla galleria"), Ui.s("A video from the gallery", "Un video dalla galleria")},
+                new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { if (w == 0) sessions(); else pick(w == 1 ? RC_PHOTOS : RC_VIDEO); } }).show();
+    }
+
+    private void sessions() {
+        File[] ds = Capture3DActivity.sessionsDir(this).listFiles(); final ArrayList<File> list = new ArrayList<File>();
+        if (ds != null) { java.util.Arrays.sort(ds); for (int i = ds.length - 1; i >= 0; i--) if (ds[i].isDirectory() && new File(ds[i], "meta.txt").exists()) list.add(ds[i]); }
+        if (list.isEmpty()) { say(Ui.s("No stored session yet: use NEW CAPTURE", "Nessuna ripresa conservata: usa NUOVA RIPRESA")); return; }
+        String[] names = new String[list.size()];
+        for (int i = 0; i < names.length; i++) { String[] fl = list.get(i).list(); int n = 0; if (fl != null) for (String f : fl) if (f.endsWith(".jpg")) n++; names[i] = list.get(i).getName().replace('_', ' ') + "  -  " + n + Ui.s(" pictures", " foto"); }
+        new AlertDialog.Builder(this).setTitle(Ui.s("Stored sessions", "Riprese conservate")).setItems(names, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+            final File dir = list.get(w);
+            new AlertDialog.Builder(Scan3DActivity.this).setTitle(dir.getName().replace('_', ' ')).setItems(new String[]{Ui.s("Open", "Apri"), Ui.s("Delete", "Elimina")}, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d2, int k) {
+                if (k == 0) { if (loadSession(dir)) say(frames.size() + Ui.s(" pictures ready. Press START.", " foto pronte. Premi AVVIA.")); } else { Store.deleteDir(dir); say(Ui.s("Deleted", "Eliminata")); }
+            } }).show();
+        } }).show();
+    }
+
+    /** Device axes -> camera axes of the stored picture (x right, y down, z forward), for the usual sensor mountings. */
+    private static double[] camToDevice(int sensorOri) {
+        switch (((sensorOri % 360) + 360) % 360) { case 270: return new double[]{0, 1, 0, 1, 0, 0, 0, 0, -1}; case 0: return new double[]{1, 0, 0, 0, -1, 0, 0, 0, -1}; case 180: return new double[]{-1, 0, 0, 0, 1, 0, 0, 0, -1}; default: return new double[]{0, -1, 0, -1, 0, 0, 0, 0, -1}; }
+    }
+
+    /** Use the pictures of a guided session as the source: files, focal length and the phone orientation of every picture. */
+    private boolean loadSession(File dir) {
+        try {
+            java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(new File(dir, "meta.txt"))); String ln; double focal = 0; int ori = 90; ArrayList<File> fs = new ArrayList<File>(); ArrayList<double[]> gs = new ArrayList<double[]>();
+            while ((ln = br.readLine()) != null) {
+                if (ln.startsWith("focal=")) focal = Double.parseDouble(ln.substring(6).trim()); else if (ln.startsWith("sensor=")) ori = Integer.parseInt(ln.substring(7).trim());
+                else if (ln.startsWith("img_")) { String[] p = ln.trim().split(" "); File f = new File(dir, p[0]); if (!f.exists()) continue; fs.add(f); double[] g = null; if (p.length >= 10) { g = new double[9]; for (int k = 0; k < 9; k++) g[k] = Double.parseDouble(p[1 + k]); } gs.add(g); }
+            }
+            br.close(); if (fs.size() < 3) { say(Ui.s("This session has fewer than 3 pictures", "Questa ripresa ha meno di 3 foto")); return false; }
+            double[] C = camToDevice(ori); double[][] gy = new double[fs.size()][];
+            for (int i = 0; i < gy.length; i++) { double[] g = gs.get(i); if (g == null) continue; double[] s = new double[9]; for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) s[r * 3 + c] = g[r * 3] * C[c] + g[r * 3 + 1] * C[3 + c] + g[r * 3 + 2] * C[6 + c]; gy[i] = s; }
+            photos.clear(); frames.clear(); frames.addAll(fs); gyro = gy; focalHint = focal > 0.3 && focal < 3 ? focal : 0; dropModel(); int o = ((ori % 360) + 360) % 360; turn = o == 90 ? 1 : o == 180 ? 2 : o == 270 ? 3 : 0;   // used only if the rotation sensor cannot stand the model up
+            if (dir.getName().endsWith("FACADE") || dir.getName().endsWith("ROOM")) object = false; else if (!dir.getName().endsWith("FREE")) object = true;   // the scheme says what kind of subject it is
+            refresh(); return true;
+        } catch (Throwable t) { say(Ui.s("Session not readable: ", "Ripresa non leggibile: ") + t.getMessage()); return false; }
     }
 
     /** Focal length (as a fraction of the longer side) and orientation from the data of the first picture, when the camera wrote them. */
@@ -212,11 +270,14 @@ public class Scan3DActivity extends Activity {
         // use at most 40 / 60 / 80 pictures, evenly chosen
         final int cap = quality == 0 ? 40 : quality == 1 ? 60 : 80, n = Math.min(total, cap); final int[] map = new int[n]; for (int k = 0; k < n; k++) map[k] = (int) ((long) k * total / n);
         final long t0 = System.currentTimeMillis();
+        final Recon.Source source = new Recon.Source() { public int count() { return n; } public Mat load(int i, int maxSide) { return Scan3DActivity.this.load(map[i], maxSide); } };
+        final double[][] gyroSel; if (gyro != null && photos.isEmpty()) { gyroSel = new double[n][]; for (int k = 0; k < n; k++) gyroSel[k] = map[k] < gyro.length ? gyro[map[k]] : null; } else gyroSel = null;
         new Thread(new Runnable() { public void run() {
             Recon.Result r = null; int q = quality;
             for (;;) {
                 Recon.Params p = new Recon.Params(); p.quality = q; p.object = object; p.focalRel = focalHint;
-                r = Recon.run(new Recon.Source() { public int count() { return n; } public Mat load(int i, int maxSide) { return Scan3DActivity.this.load(map[i], maxSide); } },
+                if (gyroSel != null) p.gyro = gyroSel;
+                r = Recon.run(source,
                         p, new Recon.Progress() {
                             long last;
                             public void step(final String st, final float f, final String d) { long now = System.currentTimeMillis(); if (now - last < 120 && f < 1) return; last = now; ui.post(new Runnable() { public void run() { stage = st; frac = f; detail = d; view.invalidate(); } }); }
@@ -226,15 +287,9 @@ public class Scan3DActivity extends Activity {
                 break;
             }
             final Recon.Result res = r; final int usedQ = q; final float secs = (System.currentTimeMillis() - t0) / 1000f;
-            if (res.mesh != null && turn != 0) upright(res.mesh, turn);
-            ui.post(new Runnable() { public void run() { done(res, n, total, usedQ, secs); } });
+            if (res.mesh != null && turn != 0 && !res.upright) res.rotate(turn == 1 ? new double[]{0, -1, 0, 1, 0, 0, 0, 0, 1} : turn == 2 ? new double[]{-1, 0, 0, 0, -1, 0, 0, 0, 1} : new double[]{0, 1, 0, -1, 0, 0, 0, 0, 1});
+            ui.post(new Runnable() { public void run() { lastSrc = res.mesh != null ? source : null; done(res, n, total, usedQ, secs); } });
         } }).start();
-    }
-
-    /** Rotate the model about the viewing axis of the first camera so that "up" in the picture is up in the model. */
-    private static void upright(TriMesh m, int quarter) {
-        for (int i = 0; i < m.v.length; i += 3) { float x = m.v[i], y = m.v[i + 1]; if (quarter == 1) { m.v[i] = -y; m.v[i + 1] = x; } else if (quarter == 2) { m.v[i] = -x; m.v[i + 1] = -y; } else { m.v[i] = y; m.v[i + 1] = -x; } }
-        m.normals();
     }
 
     private void done(Recon.Result r, int used, int total, int usedQ, float secs) {
@@ -248,7 +303,9 @@ public class Scan3DActivity extends Activity {
                     Ui.it ? Q_IT[usedQ] : Q_EN[usedQ], usedQ != quality ? Ui.s(" (lowered: memory)", " (ridotta: memoria)") : "", secs));
             sb.append(String.format(Locale.US, Ui.s("Size (model units): %.2f x %.2f x %.2f\n", "Dimensioni (unità del modello): %.2f x %.2f x %.2f\n"), b[3] - b[0], b[4] - b[1], b[5] - b[2]));
             if (r.registered < used) sb.append(Ui.s("\nSome pictures could not be placed: too little overlap with the others, blur, or a moving subject.\n", "\nAlcune foto non sono state collocate: poca sovrapposizione con le altre, mosso, o soggetto in movimento.\n"));
-            info = sb.toString(); unit = 0; setMesh(r.mesh); keepMesh = r.mesh; keepInfo = info; keepUnit = 0;
+            if (r.upright) sb.append(Ui.s("Model stood upright with the phone's rotation sensor.\n", "Modello messo in piedi con il sensore di rotazione del telefono.\n"));
+            sb.append('\n').append(r.log);
+            info = sb.toString(); unit = 0; orig = r.mesh; lastRes = r; polyTarget = 0; smoothN = 0; holeRim = 0; setMesh(r.mesh); keepMesh = r.mesh; keepOrig = orig; keepRes = lastRes; keepSrc = lastSrc; keepInfo = info; keepUnit = 0;
             say(Ui.s("Done: drag to turn, pinch to zoom, two fingers to move", "Fatto: trascina per ruotare, pizzica per ingrandire, due dita per spostare"));
         } else {
             String e = r.error == null ? "?" : r.error, m;
@@ -265,10 +322,10 @@ public class Scan3DActivity extends Activity {
         refresh();
     }
 
-    private void dropModel() { mesh = fine = coarse = null; frame = null; zbuf = null; pA = pB = null; measuring = false; keepMesh = null; gen++; refresh(); }
+    private void dropModel() { orig = null; lastRes = null; lastSrc = null; keepOrig = null; keepRes = null; keepSrc = null; mesh = fine = coarse = null; frame = null; zbuf = null; pA = pB = null; measuring = false; keepMesh = null; gen++; refresh(); }
 
     private void setMesh(TriMesh m) {
-        mesh = m; fine = m.limit(260000); fine.normals(); coarse = m.limit(45000); coarse.normals();
+        mesh = m; fine = m.uv != null ? m : m.limit(260000); if (fine.nrm == null) fine.normals(); coarse = m.limit(45000); coarse.normals(); keepMesh = m;
         yaw = 0; pitch = 0; zoom = 1; panX = panY = 0; pA = pB = null; refresh(); render(false);
     }
 
@@ -324,12 +381,77 @@ public class Scan3DActivity extends Activity {
                 } }).show();
     }
 
+    // ------------------------------------------------------------------ refinement and texture
+    private void refineDialog() {
+        if (mesh == null || working) return;
+        final boolean can = orig != null;
+        String[] items = {Ui.s("Polygons: ", "Poligoni: ") + (polyTarget == 0 ? Ui.s("all", "tutti") : String.valueOf(polyTarget)), Ui.s("Smoothing: ", "Lisciatura: ") + new String[]{Ui.s("none", "nessuna"), Ui.s("light", "leggera"), Ui.s("medium", "media"), Ui.s("strong", "forte")}[Math.min(3, smoothN == 0 ? 0 : smoothN <= 2 ? 1 : smoothN <= 5 ? 2 : 3)],
+                Ui.s("Close holes: ", "Chiudi buchi: ") + (holeRim == 0 ? Ui.s("no", "no") : holeRim <= 20 ? Ui.s("small", "piccoli") : holeRim <= 60 ? Ui.s("medium", "medi") : Ui.s("large", "grandi")),
+                Ui.s("TEXTURE from the pictures (sharp colour; do it last)", "TEXTURE dalle foto (colore nitido; da fare per ultima)"), Ui.s("Back to the original model", "Torna al modello originale")};
+        new AlertDialog.Builder(this).setTitle(Ui.s("Refine the model", "Rifinisci il modello") + "  (" + mesh.nt() + Ui.s(" triangles)", " triangoli)")).setItems(items, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+            if (w == 3) { texture(); return; }
+            if (!can) { say(Ui.s("Run START again to refine this model", "Rifai AVVIA per rifinire questo modello")); return; }
+            if (w == 4) { polyTarget = 0; smoothN = 0; holeRim = 0; rebuild(); return; }
+            final int full = orig.nt();
+            final String[] opt = w == 0 ? new String[]{Ui.s("All (", "Tutti (") + full + ")", "50 %  (" + full / 2 + ")", "25 %  (" + full / 4 + ")", "10 %  (" + full / 10 + ")", "5 %  (" + full / 20 + ")", Ui.s("A number…", "Un numero…")}
+                    : w == 1 ? new String[]{Ui.s("None", "Nessuna"), Ui.s("Light", "Leggera"), Ui.s("Medium", "Media"), Ui.s("Strong", "Forte")} : new String[]{Ui.s("No", "No"), Ui.s("Small", "Piccoli"), Ui.s("Medium", "Medi"), Ui.s("Large", "Grandi")};
+            final int what = w;
+            new AlertDialog.Builder(Scan3DActivity.this).setItems(opt, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d2, int k) {
+                if (what == 0) { if (k == 5) { askNumber(full); return; } polyTarget = k == 0 ? 0 : k == 1 ? full / 2 : k == 2 ? full / 4 : k == 3 ? full / 10 : full / 20; }
+                else if (what == 1) smoothN = new int[]{0, 2, 5, 10}[k]; else holeRim = new int[]{0, 20, 60, 200}[k];
+                rebuild();
+            } }).show();
+        } }).show();
+    }
+
+    private void askNumber(final int full) {
+        final EditText e = new EditText(this); e.setInputType(InputType.TYPE_CLASS_NUMBER); e.setHint("1000 - " + full);
+        new AlertDialog.Builder(this).setTitle(Ui.s("Number of triangles", "Numero di triangoli")).setView(e).setNegativeButton(Ui.s("Cancel", "Annulla"), null).setPositiveButton("OK", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+            int n; try { n = Integer.parseInt(e.getText().toString().trim()); } catch (Throwable t) { n = 0; } if (n < 500) { say(Ui.s("Value not valid", "Valore non valido")); return; } polyTarget = n >= full ? 0 : n; rebuild();
+        } }).show();
+    }
+
+    /** Apply the chosen refinement to the original result: holes, smoothing, number of polygons (in this order). The texture, if any, must be made again. */
+    private void rebuild() {
+        if (orig == null || working) return; working = true; stage = Ui.s("Refining", "Rifinitura"); frac = 0.5f; detail = ""; refresh();
+        final TriMesh src = orig; final int pt = polyTarget, sn = smoothN, hr = holeRim; final double un = unit;
+        new Thread(new Runnable() { public void run() {
+            TriMesh m = null; int closed = 0; String err = null;
+            try { m = src.copy(); m.uv = null; m.tex = null; if (hr > 0) closed = m.fillHoles(hr); if (sn > 0) m.smooth(sn); if (pt > 0) m = m.limit(pt); m.normals(); } catch (Throwable t) { err = String.valueOf(t); m = null; }
+            final TriMesh fm = m; final int fc = closed; final String fe = err;
+            ui.post(new Runnable() { public void run() { working = false; stage = ""; if (fm == null) { say(Ui.s("Not done: ", "Non riuscito: ") + fe); return; } setMesh(fm); unit = un; say(fm.nt() + Ui.s(" triangles", " triangoli") + (hr > 0 ? ", " + fc + Ui.s(" holes closed", " buchi chiusi") : "")); } });
+        } }).start();
+    }
+
+    /** Paint the model with the pictures themselves (a texture image) instead of one colour per vertex. */
+    private void texture() {
+        if (mesh == null || working) return;
+        if (lastRes == null || lastSrc == null || lastRes.camR == null) { say(Ui.s("The pictures of this model are no longer open: run START again, then TEXTURE", "Le foto di questo modello non sono più aperte: rifai AVVIA, poi TEXTURE")); return; }
+        working = true; cancel = false; stage = "texture"; frac = 0; detail = ""; refresh(); keepOn(true);
+        final TriMesh base = mesh; final Recon.Result res = lastRes; final Recon.Source so = lastSrc; final double un = unit;
+        new Thread(new Runnable() { public void run() {
+            TriMesh m = null; int used = 0; String err = null; int side = Runtime.getRuntime().maxMemory() >= 380L * 1024 * 1024 ? 4096 : 2048;
+            Recon.Progress pg = new Recon.Progress() { long last; public void step(final String st, final float f, final String d) { long now = System.currentTimeMillis(); if (now - last < 150) return; last = now; ui.post(new Runnable() { public void run() { stage = st; frac = f; view.invalidate(); } }); } public boolean cancelled() { return cancel; } };
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try { int cap = Math.min(150000, Texture.maxTriangles(side) / 4); m = base.copy(); m.uv = null; m.tex = null; if (m.nt() > cap) m = m.limit(cap); m.normals(); used = Texture.apply(m, res, so, 2000, side, pg); err = null; break; }
+                catch (OutOfMemoryError e) { m = null; err = "memory"; System.gc(); side = 2048; } catch (Throwable t) { m = null; err = String.valueOf(t); break; }
+            }
+            final TriMesh fm = m; final int fu = used; final String fe = err; final int fs = side;
+            ui.post(new Runnable() { public void run() {
+                working = false; keepOn(false); stage = "";
+                if (cancel) { say(Ui.s("Stopped", "Interrotto")); return; }
+                if (fm == null || fu <= 0 || fm.uv == null) { say(Ui.s("Texture not made: ", "Texture non riuscita: ") + (fe == null ? Ui.s("no picture sees the model", "nessuna foto vede il modello") : fe)); return; }
+                setMesh(fm); unit = un; vmode = 2; refresh(); render(false); say(Ui.s("Texture ", "Texture ") + fs + "x" + fs + Ui.s(" from ", " da ") + fu + Ui.s(" pictures on ", " foto su ") + fm.nt() + Ui.s(" triangles. GLB and OBJ export it.", " triangoli. GLB e OBJ la esportano."));
+            } });
+        } }).start();
+    }
+
     // ------------------------------------------------------------------ export
     private void export() {
         if (mesh == null || working) return;
-        final String[] items = {Ui.s("GLB - colour, opens everywhere (phone viewers, Blender, web)", "GLB - a colori, si apre ovunque (visualizzatori del telefono, Blender, web)"),
+        final String[] items = {(mesh.uv != null ? Ui.s("GLB - with texture, opens everywhere", "GLB - con texture, si apre ovunque") : Ui.s("GLB - colour, opens everywhere (phone viewers, Blender, web)", "GLB - a colori, si apre ovunque (visualizzatori del telefono, Blender, web)")),
                 Ui.s("PLY - colour, for MeshLab / CloudCompare / Blender", "PLY - a colori, per MeshLab / CloudCompare / Blender"),
-                Ui.s("OBJ - colour per vertex", "OBJ - colore per vertice"),
+                (mesh.uv != null ? Ui.s("OBJ - with texture (3 files: obj, mtl, jpg)", "OBJ - con texture (3 file: obj, mtl, jpg)") : Ui.s("OBJ - colour per vertex", "OBJ - colore per vertice")),
                 Ui.s("STL - shape only, for 3D printing (millimetres)", "STL - solo forma, per stampa 3D (millimetri)"),
                 Ui.s("All four", "Tutti e quattro")};
         new AlertDialog.Builder(this).setTitle(Ui.s("Export the model", "Esporta il modello") + (unit > 0 ? Ui.s(" (real size)", " (misure reali)") : Ui.s(" (size not set: use MEASURE)", " (scala non impostata: usa MISURA)")))
@@ -340,16 +462,22 @@ public class Scan3DActivity extends Activity {
         working = true; stage = Ui.s("Saving", "Salvataggio"); frac = 0; detail = ""; refresh();
         final TriMesh src = mesh; final double un = unit;
         new Thread(new Runnable() { public void run() {
-            String err = null; final StringBuilder names = new StringBuilder();
+            String err = null; final StringBuilder names = new StringBuilder(); byte[] jpgTex = null;
             try {
                 String stamp = Store.stamp("UZ3D"); File dir = new File(getCacheDir(), "scan3d_out"); dir.mkdirs();
                 String[] ext = {"glb", "ply", "obj", "stl"}; String[] mime = {"model/gltf-binary", "application/octet-stream", "application/octet-stream", "application/octet-stream"};
                 for (int k = 0; k < 4; k++) {
                     if (what != 4 && what != k) continue;
                     // real size: metres (millimetres for STL, as 3D printing programs expect); without a scale the model units are kept
-                    TriMesh m = new TriMesh(src.v.clone(), src.col, src.tri); if (un > 0) m.scale((float) (k == 3 ? un * 1000 : un)); m.normals();
+                    TriMesh m = src.copy(); if (un > 0) m.scale((float) (k == 3 ? un * 1000 : un)); m.normals();
                     File f = new File(dir, stamp + "." + ext[k]);
-                    if (k == 0) MeshIO.glb(m, f); else if (k == 1) MeshIO.ply(m, f); else if (k == 2) MeshIO.obj(m, f); else MeshIO.stl(m, f);
+                    if (m.uv != null && (k == 0 || k == 2)) {
+                        if (jpgTex == null) jpgTex = Texture.jpeg(m, 90);
+                        if (k == 0) MeshIO.glbTex(m, jpgTex, f);
+                        else { File mtl = new File(dir, stamp + ".mtl"), jf = new File(dir, stamp + ".jpg"); MeshIO.objTex(m, stamp, f, mtl); FileOutputStream os = new FileOutputStream(jf); os.write(jpgTex); os.close();
+                            Store.saveFile(Scan3DActivity.this, mtl, mtl.getName(), "application/octet-stream", MediaStore.Downloads.EXTERNAL_CONTENT_URI, "Download/UltraZoom"); mtl.delete();
+                            Store.saveFile(Scan3DActivity.this, jf, jf.getName(), "image/jpeg", MediaStore.Downloads.EXTERNAL_CONTENT_URI, "Download/UltraZoom"); jf.delete(); names.append(stamp).append(".mtl, ").append(stamp).append(".jpg, "); }
+                    } else if (k == 0) MeshIO.glb(m, f); else if (k == 1) MeshIO.ply(m, f); else if (k == 2) MeshIO.obj(m, f); else MeshIO.stl(m, f);
                     Store.saveFile(Scan3DActivity.this, f, f.getName(), mime[k], MediaStore.Downloads.EXTERNAL_CONTENT_URI, "Download/UltraZoom"); f.delete();
                     if (names.length() > 0) names.append(", "); names.append(f.getName());
                 }
@@ -369,7 +497,7 @@ public class Scan3DActivity extends Activity {
               + "4. For the top and the underside, do a second round from higher up.\n"
               + "A VIDEO works too: move slowly around the subject for 20-40 seconds; the sharpest frames are taken automatically. Pictures give a better result than video.\n\n"
               + "WHAT DOES NOT WORK\nGlass, mirrors, shiny metal, water, and plain surfaces without any detail (a white wall): there is nothing to recognise from one picture to the next. Moving things disappear or leave holes.\n\n"
-              + "BUTTONS\nOPEN PHOTOS / VIDEO: choose the material (keep a finger on the first picture, then tap the others).\n"
+              + "BUTTONS\nNEW CAPTURE: choose the kind of subject (360 turn, 720 spiral, 180 arc for a face, facade, room, free). The pictures are taken by themselves when the view has changed enough and the phone is still; a diagram shows what is covered. DONE builds the model at once. The pictures stay in the app (OPEN > sessions).\nOPEN: stored sessions, or photos / a video from the gallery (keep a finger on the first picture, then tap the others).\nREFINE: number of polygons, smoothing, closing holes, and TEXTURE (colour taken from the pictures at full sharpness; do it last).\n"
               + "QUALITY: FAST for a first look, NORMAL, HIGH for the final model (slower, more memory).\n"
               + "SUBJECT: OBJECT keeps only what the pictures look at and drops the surroundings; SCENE keeps everything (rooms, facades, landscapes).\n"
               + "START: computes the model. It can take from under a minute to many minutes; the screen stays on.\n"
@@ -384,7 +512,7 @@ public class Scan3DActivity extends Activity {
               + "4. Per la parte alta e quella bassa fai un secondo giro da più in alto.\n"
               + "Va bene anche un VIDEO: muoviti lentamente attorno al soggetto per 20-40 secondi; i fotogrammi più nitidi vengono scelti da soli. Le foto danno un risultato migliore del video.\n\n"
               + "COSA NON FUNZIONA\nVetro, specchi, metallo lucido, acqua e superfici uniformi senza dettagli (un muro bianco): non c'è nulla da riconoscere da una foto all'altra. Le cose che si muovono spariscono o lasciano buchi.\n\n"
-              + "PULSANTI\nAPRI FOTO / VIDEO: scegli il materiale (tieni premuta la prima foto, poi tocca le altre).\n"
+              + "PULSANTI\nNUOVA RIPRESA: scegli il tipo di soggetto (giro 360, spirale 720, arco 180 per un volto, facciata, stanza, libera). Le foto si scattano da sole quando l'inquadratura è cambiata abbastanza e il telefono è fermo; uno schema mostra cosa è già coperto. FINE crea subito il modello. Le foto restano nell'app (APRI > riprese).\nAPRI: riprese conservate, oppure foto / un video dalla galleria (tieni premuta la prima foto, poi tocca le altre).\nRIFINISCI: numero di poligoni, lisciatura, chiusura dei buchi e TEXTURE (colore preso dalle foto a piena nitidezza; da fare per ultima).\n"
               + "QUALITÀ: RAPIDA per una prima occhiata, NORMALE, ALTA per il modello finale (più lenta, più memoria).\n"
               + "SOGGETTO: OGGETTO tiene solo ciò che le foto inquadrano ed elimina il contorno; SCENA tiene tutto (stanze, facciate, paesaggi).\n"
               + "AVVIA: calcola il modello. Può servire da meno di un minuto a molti minuti; lo schermo resta acceso.\n"
@@ -404,6 +532,7 @@ public class Scan3DActivity extends Activity {
         if (s.equals("check")) return Ui.s("5/7 Cross-check", "5/7 Verifica incrociata");
         if (s.equals("fusion")) return Ui.s("6/7 Fusion", "6/7 Fusione");
         if (s.equals("surface") || s.equals("done")) return Ui.s("7/7 Surface", "7/7 Superficie");
+        if (s.equals("texture")) return Ui.s("Texture from the pictures", "Texture dalle foto");
         return s;
     }
 
@@ -438,7 +567,7 @@ public class Scan3DActivity extends Activity {
                 p.setColor(0xFFB0B0B0); p.setTextSize(Ui.dp(11)); c.drawText(Ui.s("STOP to cancel", "STOP per annullare"), w / 2f, h / 2f + Ui.dp(34), p);
             } else if (mesh == null) {
                 p.setColor(Ui.textDim); p.setTextAlign(Paint.Align.CENTER); p.setTextSize(Ui.dp(13));
-                String[] lines = (nativeOk ? Ui.s("3D SCAN\n\nOPEN PHOTOS: 20-60 pictures taken\nwalking around the subject\n\nor OPEN VIDEO: a slow turn around it\n\nthen START        ? for the guide", "SCANSIONE 3D\n\nAPRI FOTO: 20-60 foto scattate\ngirando attorno al soggetto\n\noppure APRI VIDEO: un giro lento attorno\n\npoi AVVIA        ? per la guida")
+                String[] lines = (nativeOk ? Ui.s("3D SCAN\n\nNEW CAPTURE: guided shooting,\nthen the model is built at once\n\nOPEN: stored sessions,\nphotos or a video from the gallery\n\n? for the guide", "SCANSIONE 3D\n\nNUOVA RIPRESA: scatti guidati,\npoi il modello si crea subito\n\nAPRI: riprese conservate,\nfoto o video dalla galleria\n\n? per la guida")
                         : Ui.s("3D SCAN\n\nnot available on this phone\n(a 64-bit ARM processor is needed)", "SCANSIONE 3D\n\nnon disponibile su questo telefono\n(serve un processore ARM a 64 bit)")).split("\n");
                 for (int i = 0; i < lines.length; i++) c.drawText(lines[i], w / 2f, h / 2f + (i - lines.length / 2f) * Ui.dp(19), p);
             }
