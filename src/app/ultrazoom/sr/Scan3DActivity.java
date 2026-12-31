@@ -53,7 +53,7 @@ public class Scan3DActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SView view; private Ui.LedButton qBtn, kBtn, goBtn, viewBtn, measBtn, refBtn, expBtn, infoBtn;
     private final ArrayList<Uri> photos = new ArrayList<Uri>(); private final ArrayList<File> frames = new ArrayList<File>();
-    private int quality = 1, vmode; private boolean object = true, nativeOk, measuring; private volatile boolean working, cancel;
+    private int quality = 1, vmode; private boolean object = true, fixedCam, nativeOk, measuring; private volatile boolean working, cancel;
     private double focalHint, unit;   // unit: metres for one model unit (0 = not calibrated yet)
     private int turn;                 // quarter turns to bring the model upright (from the orientation of the first picture)
     private TriMesh mesh, fine, coarse, orig; private String info = "";
@@ -69,7 +69,7 @@ public class Scan3DActivity extends Activity {
         super.onCreate(b);
         Ui.init(this);
         getWindow().setStatusBarColor(Ui.bg); getWindow().setNavigationBarColor(Ui.bg);
-        quality = Ui.prefs(this).getInt("s3q", 1); object = Ui.prefs(this).getBoolean("s3o", true);
+        quality = Ui.prefs(this).getInt("s3q", 1); object = Ui.prefs(this).getBoolean("s3o", true); fixedCam = Ui.prefs(this).getBoolean("s3f", false);
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(Ui.bg);
         LinearLayout top = new LinearLayout(this);
         top.addView(btn("◄", "CAM", new Runnable() { public void run() { onBackPressed(); } }), lp(0, Ui.dp(40), 1));
@@ -80,7 +80,7 @@ public class Scan3DActivity extends Activity {
         view = new SView(); root.addView(view, lp(-1, 0, 1));
         LinearLayout r1 = new LinearLayout(this);
         qBtn = btn(Ui.s("QUALITY", "QUALITÀ"), "", new Runnable() { public void run() { if (working) return; quality = (quality + 1) % 3; Ui.prefs(Scan3DActivity.this).edit().putInt("s3q", quality).apply(); refresh(); } });
-        kBtn = btn(Ui.s("SUBJECT", "SOGGETTO"), "", new Runnable() { public void run() { if (working) return; object = !object; Ui.prefs(Scan3DActivity.this).edit().putBoolean("s3o", object).apply(); refresh(); } });
+        kBtn = btn(Ui.s("SUBJECT", "SOGGETTO"), "", new Runnable() { public void run() { if (working) return; if (fixedCam) { fixedCam = false; object = true; } else if (object) object = false; else { fixedCam = true; object = true; } Ui.prefs(Scan3DActivity.this).edit().putBoolean("s3o", object).putBoolean("s3f", fixedCam).apply(); refresh(); } });
         goBtn = btn("3D", "", new Runnable() { public void run() { if (working) { cancel = true; detail = Ui.s("stopping…", "arresto…"); view.invalidate(); } else start(); } });
         r1.addView(qBtn, lp(0, Ui.dp(46), 1)); r1.addView(kBtn, lp(0, Ui.dp(46), 1)); r1.addView(goBtn, lp(0, Ui.dp(46), 1.2f));
         root.addView(r1, lp(-1, -2, 0));
@@ -110,7 +110,7 @@ public class Scan3DActivity extends Activity {
 
     private void refresh() {
         qBtn.set(Ui.it ? Q_IT[quality] : Q_EN[quality], false);
-        kBtn.set(object ? Ui.s("OBJECT", "OGGETTO") : Ui.s("SCENE", "SCENA"), false);
+        kBtn.set(fixedCam ? Ui.s("TURNING", "CHE RUOTA") : object ? Ui.s("OBJECT", "OGGETTO") : Ui.s("SCENE", "SCENA"), fixedCam);
         goBtn.caption = working ? "" : "3D"; goBtn.set(working ? "STOP" : Ui.s("START", "AVVIA"), working || (sourceCount() >= 3 && nativeOk && mesh == null));
         viewBtn.set(mesh == null ? "—" : vmode == 0 ? Ui.s("COLOUR", "COLORE") : vmode == 1 ? Ui.s("SHAPE", "FORMA") : Ui.s("FLAT", "PIATTO"), false);
         measBtn.set(mesh == null ? "—" : measuring ? Ui.s("ON", "ATTIVA") : unit > 0 ? Ui.s("READY", "PRONTA") : Ui.s("SET", "TARARE"), measuring);
@@ -142,12 +142,12 @@ public class Scan3DActivity extends Activity {
     // ------------------------------------------------------------------ guided capture and stored sessions
     private void capture() {
         if (working) return;
-        final String[] items = new String[6]; for (int i = 0; i < 6; i++) items[i] = Capture3DActivity.name(SCHEMES[i]) + "\n" + Capture3DActivity.describe(SCHEMES[i]);
+        final String[] items = new String[SCHEMES.length]; for (int i = 0; i < items.length; i++) items[i] = Capture3DActivity.name(SCHEMES[i]) + "\n" + Capture3DActivity.describe(SCHEMES[i]);
         new AlertDialog.Builder(this).setTitle(Ui.s("What are you scanning?", "Cosa vuoi riprendere?")).setItems(items, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
             try { Intent i = new Intent(Scan3DActivity.this, Capture3DActivity.class); i.putExtra("scheme", SCHEMES[w]); startActivityForResult(i, RC_CAPTURE); } catch (Throwable t) { say(String.valueOf(t.getMessage())); }
         } }).show();
     }
-    private static final int[] SCHEMES = {Capture3DActivity.ORBIT, Capture3DActivity.SPIRAL, Capture3DActivity.ARC, Capture3DActivity.FACADE, Capture3DActivity.ROOM, Capture3DActivity.FREE};
+    private static final int[] SCHEMES = {Capture3DActivity.ORBIT, Capture3DActivity.SPIRAL, Capture3DActivity.ARC, Capture3DActivity.TURNHAND, Capture3DActivity.TURNTABLE, Capture3DActivity.FACADE, Capture3DActivity.ROOM, Capture3DActivity.FREE};
 
     private void openDialog() {
         if (working) return;
@@ -186,7 +186,8 @@ public class Scan3DActivity extends Activity {
             double[] C = camToDevice(ori); double[][] gy = new double[fs.size()][];
             for (int i = 0; i < gy.length; i++) { double[] g = gs.get(i); if (g == null) continue; double[] s = new double[9]; for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) s[r * 3 + c] = g[r * 3] * C[c] + g[r * 3 + 1] * C[3 + c] + g[r * 3 + 2] * C[6 + c]; gy[i] = s; }
             photos.clear(); frames.clear(); frames.addAll(fs); gyro = gy; focalHint = focal > 0.3 && focal < 3 ? focal : 0; dropModel(); int o = ((ori % 360) + 360) % 360; turn = o == 90 ? 1 : o == 180 ? 2 : o == 270 ? 3 : 0;   // used only if the rotation sensor cannot stand the model up
-            if (dir.getName().endsWith("FACADE") || dir.getName().endsWith("ROOM")) object = false; else if (!dir.getName().endsWith("FREE")) object = true;   // the scheme says what kind of subject it is
+            fixedCam = dir.getName().endsWith("TURNHAND") || dir.getName().endsWith("TURNTABLE"); if (fixedCam) { object = true; gyro = null; }
+            else if (dir.getName().endsWith("FACADE") || dir.getName().endsWith("ROOM")) object = false; else if (!dir.getName().endsWith("FREE")) object = true;   // the scheme says what kind of subject it is
             refresh(); return true;
         } catch (Throwable t) { say(Ui.s("Session not readable: ", "Ripresa non leggibile: ") + t.getMessage()); return false; }
     }
@@ -275,8 +276,8 @@ public class Scan3DActivity extends Activity {
         new Thread(new Runnable() { public void run() {
             Recon.Result r = null; int q = quality;
             for (;;) {
-                Recon.Params p = new Recon.Params(); p.quality = q; p.object = object; p.focalRel = focalHint;
-                if (gyroSel != null) p.gyro = gyroSel;
+                Recon.Params p = new Recon.Params(); p.quality = q; p.object = object; p.focalRel = focalHint; p.fixedCamera = fixedCam;
+                if (gyroSel != null && !fixedCam) p.gyro = gyroSel;
                 r = Recon.run(source,
                         p, new Recon.Progress() {
                             long last;
@@ -499,7 +500,7 @@ public class Scan3DActivity extends Activity {
               + "WHAT DOES NOT WORK\nGlass, mirrors, shiny metal, water, and plain surfaces without any detail (a white wall): there is nothing to recognise from one picture to the next. Moving things disappear or leave holes.\n\n"
               + "BUTTONS\nNEW CAPTURE: choose the kind of subject (360 turn, 720 spiral, 180 arc for a face, facade, room, free). The pictures are taken by themselves when the view has changed enough and the phone is still; a diagram shows what is covered. DONE builds the model at once. The pictures stay in the app (OPEN > sessions).\nOPEN: stored sessions, or photos / a video from the gallery (keep a finger on the first picture, then tap the others).\nREFINE: number of polygons, smoothing, closing holes, and TEXTURE (colour taken from the pictures at full sharpness; do it last).\n"
               + "QUALITY: FAST for a first look, NORMAL, HIGH for the final model (slower, more memory).\n"
-              + "SUBJECT: OBJECT keeps only what the pictures look at and drops the surroundings; SCENE keeps everything (rooms, facades, landscapes).\n"
+              + "SUBJECT: OBJECT keeps only what the pictures look at and drops the surroundings; SCENE keeps everything (rooms, facades, landscapes); TURNING is for a phone that stood still while the object was turned, by hand or on a turntable (also for photos or a video from the gallery shot that way): whatever does not move between the pictures is treated as background and left out.\n"
               + "START: computes the model. It can take from under a minute to many minutes; the screen stays on.\n"
               + "VIEW: colour, shape only (to judge the geometry), colour without shading.\n"
               + "MEASURE: tap two points on the model. The first time enter their real distance: this sets the scale, then every other measure is real.\n"
@@ -514,7 +515,7 @@ public class Scan3DActivity extends Activity {
               + "COSA NON FUNZIONA\nVetro, specchi, metallo lucido, acqua e superfici uniformi senza dettagli (un muro bianco): non c'è nulla da riconoscere da una foto all'altra. Le cose che si muovono spariscono o lasciano buchi.\n\n"
               + "PULSANTI\nNUOVA RIPRESA: scegli il tipo di soggetto (giro 360, spirale 720, arco 180 per un volto, facciata, stanza, libera). Le foto si scattano da sole quando l'inquadratura è cambiata abbastanza e il telefono è fermo; uno schema mostra cosa è già coperto. FINE crea subito il modello. Le foto restano nell'app (APRI > riprese).\nAPRI: riprese conservate, oppure foto / un video dalla galleria (tieni premuta la prima foto, poi tocca le altre).\nRIFINISCI: numero di poligoni, lisciatura, chiusura dei buchi e TEXTURE (colore preso dalle foto a piena nitidezza; da fare per ultima).\n"
               + "QUALITÀ: RAPIDA per una prima occhiata, NORMALE, ALTA per il modello finale (più lenta, più memoria).\n"
-              + "SOGGETTO: OGGETTO tiene solo ciò che le foto inquadrano ed elimina il contorno; SCENA tiene tutto (stanze, facciate, paesaggi).\n"
+              + "SOGGETTO: OGGETTO tiene solo ciò che le foto inquadrano ed elimina il contorno; SCENA tiene tutto (stanze, facciate, paesaggi); CHE RUOTA è per il telefono rimasto fermo mentre l'oggetto veniva ruotato, a mano o su una piattaforma (anche per foto o video dalla galleria fatti così): tutto ciò che non si muove tra una foto e l'altra è considerato sfondo ed escluso.\n"
               + "AVVIA: calcola il modello. Può servire da meno di un minuto a molti minuti; lo schermo resta acceso.\n"
               + "VISTA: colore, sola forma (per giudicare la geometria), colore senza ombre.\n"
               + "MISURA: tocca due punti sul modello. La prima volta inserisci la loro distanza reale: così fissi la scala, poi ogni altra misura è reale.\n"

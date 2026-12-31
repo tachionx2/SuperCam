@@ -59,6 +59,8 @@ public final class Recon {
         public double focalRel = 0;    // focal length / longer image side if known (e.g. from EXIF), 0 = estimate
         /** Optional, per picture: orientation of the camera when it was taken (camera axes -> world with z up, 9 numbers, row-major) from the phone's rotation sensor; null entries allowed. */
         public double[][] gyro;
+        /** The camera stood still and the subject was turned (by hand or on a turntable): everything that does not move between the pictures is background and is ignored. */
+        public boolean fixedCamera;
     }
 
     public static final class Result {
@@ -88,7 +90,7 @@ public final class Recon {
     private static Mat kMat(double f, double cx, double cy) { return mat3(new double[]{f, 0, cx, 0, f, cy, 0, 0, 1}); }
 
     // ------------------------------------------------------------------ reconstruction state
-    private static final class Img { int n, tries, failC; float[] x, y; int[] col; Mat desc; int[] track; boolean reg, failed; double[] cam = new double[6]; }
+    private static final class Img { int n, tries, failC; float[] x, y; int[] col; Mat desc; int[] track; boolean reg, failed; boolean[] still; double[] cam = new double[6]; }
     private static final class Pair { int a, b; int[] ia, ib; int inl; double hRatio; }
     private static final class Track { int n; int[] img, kp; boolean has; double[] X = new double[3]; boolean[] used; }
 
@@ -104,7 +106,7 @@ public final class Recon {
     private static void tick(Progress pg, String stage, float f, String detail) { if (pg != null) { if (pg.cancelled()) throw new Cancel(); pg.step(stage, f, detail); } }
 
     private static Result doRun(Source src, Params par, Progress pg, Result res) {
-        final int N = src.count(); res.images = N;
+        final int N = src.count(); res.images = N; FIXED = par.fixedCamera; if (FIXED) { par.gyro = null; par.object = true; }
         if (N < 3) { res.error = "few"; return res; }
         final int SF = par.quality == 0 ? 1280 : par.quality == 1 ? 1600 : 2000, NFEAT = par.quality == 0 ? 2500 : par.quality == 1 ? 3500 : 5000;
         // ---------- 1. features
@@ -116,7 +118,12 @@ public final class Recon {
             if (W == 0) { W = bgr.cols(); H = bgr.rows(); }
             if (bgr.cols() != W || bgr.rows() != H) { q.n = 0; q.failed = true; bgr.release(); res.log.append("image ").append(i + 1).append(": different size, skipped\n"); continue; }
             Mat gray = new Mat(); Imgproc.cvtColor(bgr, gray, Imgproc.COLOR_BGR2GRAY); MatOfKeyPoint kp = new MatOfKeyPoint(); q.desc = new Mat();
-            sift.detectAndCompute(gray, new Mat(), kp, q.desc); KeyPoint[] ks = kp.toArray(); q.n = ks.length; q.x = new float[q.n]; q.y = new float[q.n]; q.col = new int[q.n]; q.track = new int[q.n]; Arrays.fill(q.track, -1);
+            Mat dm = new Mat();
+            if (FIXED) {   // details are looked for only where something changes from one picture to the next: on the subject
+                Mat pv = i > 0 ? turn(src.load(i - 1, SF), W, H) : null, nx = i + 1 < N ? turn(src.load(i + 1, SF), W, H) : null, st = stillMask(bgr, pv, nx); release(pv, nx);
+                if (st != null) { Core.bitwise_not(st, dm); st.release(); Mat k = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, new Size(9, 9)); Imgproc.morphologyEx(dm, dm, Imgproc.MORPH_OPEN, k); Imgproc.dilate(dm, dm, k); k.release(); if (Core.countNonZero(dm) < 0.01 * dm.total()) { dm.release(); dm = new Mat(); } }
+            }
+            sift.detectAndCompute(gray, dm, kp, q.desc); dm.release(); KeyPoint[] ks = kp.toArray(); q.n = ks.length; q.x = new float[q.n]; q.y = new float[q.n]; q.col = new int[q.n]; q.track = new int[q.n]; Arrays.fill(q.track, -1); q.still = new boolean[q.n];
             byte[] px = new byte[3];
             for (int k = 0; k < q.n; k++) { q.x[k] = (float) ks[k].pt.x; q.y[k] = (float) ks[k].pt.y; bgr.get(Math.max(0, Math.min(H - 1, (int) ks[k].pt.y)), Math.max(0, Math.min(W - 1, (int) ks[k].pt.x)), px); q.col[k] = (px[2] & 255) << 16 | (px[1] & 255) << 8 | (px[0] & 255); }
             gray.release(); bgr.release(); kp.release();
@@ -139,6 +146,13 @@ public final class Recon {
             List<MatOfDMatch> knn = new ArrayList<MatOfDMatch>(); matcher.knnMatch(A.desc, B.desc, knn, 2);
             int[] bestFor = new int[B.n]; float[] bestD = new float[B.n]; Arrays.fill(bestFor, -1);
             for (MatOfDMatch mm : knn) { DMatch[] d = mm.toArray(); mm.release(); if (d.length < 2 || d[0].distance > 0.78f * d[1].distance) continue; int t = d[0].trainIdx; if (bestFor[t] < 0 || d[0].distance < bestD[t]) { bestFor[t] = d[0].queryIdx; bestD[t] = d[0].distance; } }
+            if (par.fixedCamera) {   // matches that stay where they were belong to the background (the camera did not move)
+                double thr = Math.max(2.0, 0.0025 * Math.max(W, H)); int tot = 0, st = 0;
+                for (int t = 0; t < B.n; t++) if (bestFor[t] >= 0) { tot++; if (Math.hypot(A.x[bestFor[t]] - B.x[t], A.y[bestFor[t]] - B.y[t]) < thr) st++; }
+                if (tot > 0 && st >= 0.85 * tot) continue;   // nothing moved between these two pictures: the same view twice
+                for (int t = 0; t < B.n; t++) if (bestFor[t] >= 0 && Math.hypot(A.x[bestFor[t]] - B.x[t], A.y[bestFor[t]] - B.y[t]) < thr) { A.still[bestFor[t]] = true; B.still[t] = true; }
+                for (int t = 0; t < B.n; t++) if (bestFor[t] >= 0 && (A.still[bestFor[t]] || B.still[t])) bestFor[t] = -1;
+            }
             int m = 0; for (int t = 0; t < B.n; t++) if (bestFor[t] >= 0) m++;
             if (m < 30) continue;
             int[] ia = new int[m], ib = new int[m]; Point[] pa = new Point[m], pb = new Point[m]; int k = 0;
@@ -325,8 +339,8 @@ public final class Recon {
 
     /** A picture taken with the phone turned (sides swapped with respect to the first one) is rotated by 90 degrees: the geometry does not care. */
     private static Mat turn(Mat m, int W, int H) { if (m == null || m.empty() || W == 0 || W == H) return m; if ((m.cols() > m.rows()) == (W > H)) return m; Mat r = new Mat(); Core.rotate(m, r, Core.ROTATE_90_CLOCKWISE); m.release(); return r; }
-    private static int W0, H0;
-    private static Mat loadCached(Source src, Mat[] cache, int i, int maxSide) { if (cache[i] == null) { Mat m = turn(src.load(i, maxSide), W0, H0); if (m == null || m.empty()) return null; cache[i] = m; } return cache[i]; }
+    private static int W0, H0; private static boolean FIXED;
+    private static Mat loadCached(Source src, Mat[] cache, int i, int maxSide) { if (cache[i] == null) { Mat m = turn(src.load(i, maxSide), W0, H0); if (m == null || m.empty()) return null; if (FIXED) { Mat p = i > 0 ? turn(src.load(i - 1, maxSide), W0, H0) : null, n = i + 1 < src.count() ? turn(src.load(i + 1, maxSide), W0, H0) : null; maskStill(m, p, n); release(p, n); } cache[i] = m; } return cache[i]; }
 
     private static int find(int[] p, int i) { while (p[i] != i) { p[i] = p[p[i]]; i = p[i]; } return i; }
 
@@ -475,7 +489,7 @@ public final class Recon {
         byte[] bgr = new byte[w * h * 3]; ri.get(0, 0, bgr); release(ri, rj);
         Tsdf.View v = new Tsdf.View(); v.w = w; v.h = h; v.f = fr; v.cx = cxr; v.cy = cyr; v.R = Rr; v.t = tr; v.depth = new float[w * h]; v.c565 = new short[w * h]; int valid = 0; double sh = Math.abs(shift) * 16;
         int thr = minD * 16;
-        for (int q = 0; q < w * h; q++) { int d = dv[q]; if (d > thr && d > 8) { v.depth[q] = (float) (sh / d); valid++; } int b = bgr[q * 3] & 255, g = bgr[q * 3 + 1] & 255, r = bgr[q * 3 + 2] & 255; v.c565[q] = (short) ((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)); }
+        for (int q = 0; q < w * h; q++) { int d = dv[q]; int b = bgr[q * 3] & 255, g = bgr[q * 3 + 1] & 255, r = bgr[q * 3 + 2] & 255; if (d > thr && d > 8 && !(FIXED && (b | g | r) == 0)) { v.depth[q] = (float) (sh / d); valid++; } v.c565[q] = (short) ((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)); }
         // depth steps are where stereo invents surface ("flying pixels"): drop the values next to a jump of more than 3 %
         boolean[] bad = new boolean[w * h];
         for (int y = 1; y < h - 1; y++) for (int x = 1; x < w - 1; x++) { int q = y * w + x; float z = v.depth[q]; if (z <= 0) continue; float t = 0.03f * z;
@@ -484,6 +498,18 @@ public final class Recon {
         valid = 0; for (int q = 0; q < w * h; q++) { if (bad[q]) v.depth[q] = 0; else if (v.depth[q] > 0) valid++; }
         why = "valid " + (100L * valid / (w * h)) + "% disp " + minD + "+" + numD + (vertical ? " V" : " H");
         return valid < w * h * 0.03 ? null : v;
+    }
+
+    /** Fixed camera: paint black whatever looks the same in the previous and in the next picture (the background); black is then ignored by the depth maps. */
+    private static void maskStill(Mat m, Mat... nb) { Mat all = stillMask(m, nb); if (all == null) return; m.setTo(new org.opencv.core.Scalar(0, 0, 0), all); all.release(); }
+
+    /** 255 where the picture looks the same as its neighbours in the sequence (null if there is no usable neighbour). */
+    private static Mat stillMask(Mat m, Mat... nb) {
+        Mat g = new Mat(), all = null; Imgproc.cvtColor(m, g, Imgproc.COLOR_BGR2GRAY); Imgproc.GaussianBlur(g, g, new Size(5, 5), 0);
+        for (Mat n : nb) { if (n == null || n.empty() || n.cols() != m.cols() || n.rows() != m.rows()) continue; Mat gn = new Mat(), d = new Mat(); Imgproc.cvtColor(n, gn, Imgproc.COLOR_BGR2GRAY); Imgproc.GaussianBlur(gn, gn, new Size(5, 5), 0);
+            Core.absdiff(g, gn, d); Imgproc.threshold(d, d, 7, 255, Imgproc.THRESH_BINARY_INV); gn.release(); if (all == null) all = d; else { Core.bitwise_and(all, d, all); d.release(); } }
+        g.release(); if (all == null) return null;
+        Mat k = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, new Size(5, 5)); Imgproc.morphologyEx(all, all, Imgproc.MORPH_OPEN, k); k.release(); return all;
     }
 
     private static void release(Mat... ms) { for (Mat m : ms) if (m != null) m.release(); }

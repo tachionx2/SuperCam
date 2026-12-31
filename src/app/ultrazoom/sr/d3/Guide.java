@@ -4,6 +4,9 @@ package app.ultrazoom.sr.d3;
 public final class Guide {
     private Guide() { }
 
+    /** Mean absolute difference between two small grey pictures (0..255); -1 if one is missing. */
+    public static float meanDiff(int[] a, int[] b) { if (a == null || b == null || a.length != b.length) return -1; long s = 0; for (int i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]); return s / (float) a.length; }
+
     /** How far the picture has moved since the reference, as a fraction of the frame (0..1); -1 if it cannot be told (plain or changed scene). */
     public static float shiftOf(int[] a, int[] b, int w, int h) {
         if (a == null || b == null) return -1; long best = Long.MAX_VALUE, sum = 0; int n = 0, bx = 0, by = 0;
