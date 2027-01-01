@@ -37,7 +37,7 @@ import app.ultrazoom.sr.core.Session;
 import app.ultrazoom.sr.core.Stacker;
 
 public class MainActivity extends Activity implements Cam.Cb, TextureView.SurfaceTextureListener {
-    static final String VERSION = "1.15.0";
+    static final String VERSION = "1.16.0";
     private static final int T_SHUTTER = 0, T_ISO = 1, T_EV = 2, T_WB = 3, T_FOCUS = 4, T_FRAMES = 5, T_INTERVAL = 6, T_SCALE = 7, T_KEEP = 8, T_TIMER = 9, T_BRACKET = 10, T_DEPTH = 11, T_SIZE = 12, T_AUDIO = 13, T_NEAR = 14, T_FAR = 15, T_MBAND = 16, T_MALPHA = 17, T_MTYPE = 18, T_PTYPE = 19, T_BASE = 20, T_CHAN = 21;
     private static final int MOTION = 10;
     static final float[] M_LOW = {0.15f, 0.8f, 2f, 0.05f, 5f}, M_HIGH = {0.6f, 2.5f, 7f, 0.3f, 12f};
@@ -814,7 +814,7 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
             spFix = prefs.getBoolean("spFixed", false); spLo = prefs.getFloat("spLiveLo", Float.NaN); spHi = prefs.getFloat("spLiveHi", Float.NaN);
             app.ultrazoom.sr.core.Spectro.Cal c = new app.ultrazoom.sr.core.Spectro.Cal(); c.norm = prefs.getBoolean("spNorm", false); c.white = three(prefs.getString("spWhite", "")); c.dark = three(prefs.getString("spDark", "")); spCal = c;
             spModel = null; String mf = prefs.getString("spLiveModel", "");
-            if (mf.length() > 0 && new File(mf).exists()) { app.ultrazoom.sr.core.Chemo.Model m = app.ultrazoom.sr.core.Chemo.fromJson(SpectroActivity.readFile(new File(mf))); if (m.ready()) { spModel = m; spExpr = m; spEm = m.emission; c.norm = false; spName = m.name; } }
+            if (mf.length() > 0 && new File(mf).exists()) { app.ultrazoom.sr.core.Chemo.Model m = app.ultrazoom.sr.core.Chemo.fromJson(SpectroActivity.readFile(new File(mf))); if (m.ready()) { spModel = m; spExpr = m; spEm = m.emission; c.norm = m.norm; spName = m.name; } }
         } catch (Throwable t) { spExpr = null; }
     }
 

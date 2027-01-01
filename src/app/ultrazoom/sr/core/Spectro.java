@@ -148,6 +148,9 @@ public final class Spectro {
         double sum = r + g + b, rn, gn, bn;
         if (sum > 1e-9) { rn = r / sum; gn = g / sum; bn = b / sum; } else { rn = gn = bn = 1.0 / 3; }
         v[V_RN] = rn; v[V_RN + 1] = gn; v[V_RN + 2] = bn;
+        // Normalised channels: from here on the signal is 3 x the shares (a neutral grey or white gives 1, 1, 1 whatever its brightness), so that
+        // absorbances, CIELAB, HSV and Y too no longer depend on how much light there is or on the gain of the sensor.
+        if (c != null && c.norm) { r = 3 * rn; g = 3 * gn; b = 3 * bn; }
         v[V_Y] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         if ((need & NEED_A) != 0) { v[V_AR] = -Math.log10(Math.max(1e-4, r)); v[V_AR + 1] = -Math.log10(Math.max(1e-4, g)); v[V_AR + 2] = -Math.log10(Math.max(1e-4, b)); }
         if ((need & NEED_LAB) != 0) {
@@ -160,7 +163,7 @@ public final class Spectro {
             if (d > 1e-9) { if (mx == r) h = ((g - b) / d) % 6; else if (mx == g) h = (b - r) / d + 2; else h = (r - g) / d + 4; h *= 60; if (h < 0) h += 360; }
             v[V_H] = h; v[V_H + 1] = mx > 1e-9 ? d / mx : 0; v[V_H + 2] = mx;
         }
-        if (c != null && c.norm) { v[V_R] = rn; v[V_R + 1] = gn; v[V_R + 2] = bn; } else { v[V_R] = r; v[V_R + 1] = g; v[V_R + 2] = b; }
+        if (c != null && c.norm) { v[V_R] = rn; v[V_R + 1] = gn; v[V_R + 2] = bn; } else { v[V_R] = r; v[V_R + 1] = g; v[V_R + 2] = b; }   // with NORM: R, G, B are the shares themselves (they add up to 1)
     }
 
     // ------------------------------------------------------------------ catalogue

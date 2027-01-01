@@ -50,6 +50,10 @@ import java.util.Locale;
  * Own small camera code; the main camera of the app is not involved.
  */
 public class SnapActivity extends Activity implements TextureView.SurfaceTextureListener {
+    /** What to show live, handed over by the spectroscopy screen just before opening this one. */
+    interface Reader { String text(app.ultrazoom.sr.core.Spectro.Stat s); }
+    static app.ultrazoom.sr.core.Spectro.Fn liveFn; static app.ultrazoom.sr.core.Spectro.Cal liveCal; static boolean liveEm, liveHeavy; static double liveLo = Double.NaN, liveHi = Double.NaN; static String liveName = ""; static Reader liveReader;
+    private android.widget.ImageView mapView; private Ui.LedButton mapBtn; private boolean mapOn, liveBusy; private String readout = ""; private Handler liveH; private HandlerThread liveT;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private HandlerThread camT; private Handler camH;
     private TextureView tv; private Over ov; private Ui.LedButton fixBtn, torchBtn, goBtn;
@@ -67,13 +71,16 @@ public class SnapActivity extends Activity implements TextureView.SurfaceTexture
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(0xFF000000);
         FrameLayout box = new FrameLayout(this); tv = new TextureView(this); tv.setSurfaceTextureListener(this); ov = new Over();
         int w = getResources().getDisplayMetrics().widthPixels; chooseCamera(); int h = pv == null ? w * 4 / 3 : Math.round(w * (float) pv.getWidth() / pv.getHeight());
-        box.addView(tv, new FrameLayout.LayoutParams(w, h, Gravity.CENTER)); box.addView(ov, new FrameLayout.LayoutParams(w, h, Gravity.CENTER));
+        mapView = new android.widget.ImageView(this); mapView.setScaleType(android.widget.ImageView.ScaleType.FIT_XY); mapView.setVisibility(View.GONE); mapOn = Ui.prefs(this).getBoolean("snapMap", false);
+        box.addView(tv, new FrameLayout.LayoutParams(w, h, Gravity.CENTER)); box.addView(mapView, new FrameLayout.LayoutParams(w, h, Gravity.CENTER)); box.addView(ov, new FrameLayout.LayoutParams(w, h, Gravity.CENTER));
         root.addView(box, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout row = new LinearLayout(this);
+        mapBtn = btn(Ui.s("LIVE MAP", "MAPPA"), "", new Runnable() { public void run() { if (liveFn == null) { warn = Ui.s("Choose an index or a model first", "Scegli prima un indice o un modello"); ov.invalidate(); return; } mapOn = !mapOn; Ui.prefs(SnapActivity.this).edit().putBoolean("snapMap", mapOn).apply(); refresh(); } });
         torchBtn = btn(Ui.s("LIGHT", "LUCE"), "", new Runnable() { public void run() { if (!flashOk) { warn = Ui.s("This camera has no light", "Questa fotocamera non ha la luce"); ov.invalidate(); return; } torch = !torch; Ui.prefs(SnapActivity.this).edit().putBoolean("snapTorch", torch).apply(); repeat(); refresh(); } });
         fixBtn = btn(Ui.s("SETTINGS", "SETTAGGI"), "", new Runnable() { public void run() { toggleFixed(); } });
         goBtn = btn(Ui.s("MEASURE", "MISURA"), "\u25C9", new Runnable() { public void run() { shoot(); } });
         row.addView(btn("\u25C4", Ui.s("BACK", "INDIETRO"), new Runnable() { public void run() { finish(); } }), new LinearLayout.LayoutParams(0, Ui.dp(58), 0.8f));
+        row.addView(mapBtn, new LinearLayout.LayoutParams(0, Ui.dp(58), 0.9f));
         row.addView(torchBtn, new LinearLayout.LayoutParams(0, Ui.dp(58), 0.9f)); row.addView(fixBtn, new LinearLayout.LayoutParams(0, Ui.dp(58), 1.2f)); row.addView(goBtn, new LinearLayout.LayoutParams(0, Ui.dp(58), 1.4f));
         root.addView(row, new LinearLayout.LayoutParams(-1, -2));
         setContentView(root); refresh();
@@ -85,7 +92,41 @@ public class SnapActivity extends Activity implements TextureView.SurfaceTexture
         return b;
     }
 
-    private void refresh() { torchBtn.set(torch ? "ON" : "OFF", torch); fixBtn.set(fixed ? Ui.s("FIXED", "FISSI") : "AUTO", fixed); ov.invalidate(); }
+    private void refresh() { mapBtn.set(mapOn ? "ON" : "OFF", mapOn); mapView.setVisibility(mapOn && liveFn != null ? View.VISIBLE : View.GONE); torchBtn.set(torch ? "ON" : "OFF", torch); fixBtn.set(fixed ? Ui.s("FIXED", "FISSI") : "AUTO", fixed); ov.invalidate(); }
+
+    // ------------------------------------------------------------------ live value and live map
+    /** Several times a second: the chosen quantity for the square (always) and, with MAP on, for the whole picture in false colours. */
+    private final Runnable liveTick = new Runnable() { public void run() {
+        if (liveH == null) return;
+        final app.ultrazoom.sr.core.Spectro.Fn fn = liveFn; final app.ultrazoom.sr.core.Spectro.Cal cal = liveCal;
+        if (fn == null || liveBusy || pending || !tv.isAvailable() || sess == null) { ui.postDelayed(this, 200); return; }
+        final boolean map = mapOn; final int W = map ? (liveHeavy ? 180 : 540) : 270, H = W * 4 / 3; final Bitmap b;
+        try { b = tv.getBitmap(W, H); } catch (Throwable t) { ui.postDelayed(this, 400); return; }
+        if (b == null) { ui.postDelayed(this, 300); return; }
+        liveBusy = true; final Runnable self = this;
+        liveH.post(new Runnable() { public void run() {
+            Bitmap out = null; app.ultrazoom.sr.core.Spectro.Stat st = null;
+            try {
+                int n = W * H; int[] px = new int[n]; b.getPixels(px, 0, W, 0, 0, W, H); b.recycle();
+                int side = area >= 1f ? Math.min(W, H) : Math.max(4, Math.round(Math.min(W, H) * area)), x0 = (W - side) / 2, y0 = (H - side) / 2, sw = area >= 1f ? W : side, sh = area >= 1f ? H : side; if (area >= 1f) { x0 = 0; y0 = 0; }
+                float[][] rgb = new float[3][sw * sh]; int k = 0;
+                for (int y = y0; y < y0 + sh; y++) for (int x = x0; x < x0 + sw; x++) { int c = px[y * W + x]; rgb[0][k] = ((c >> 16) & 255) / 255f; rgb[1][k] = ((c >> 8) & 255) / 255f; rgb[2][k] = (c & 255) / 255f; k++; }
+                st = app.ultrazoom.sr.core.Spectro.measure(rgb, k, cal, liveEm, fn);
+                if (map) {
+                    float[] val = new float[n]; app.ultrazoom.sr.core.Spectro.valuesArgb(px, n, cal, liveEm, fn, val, new double[app.ultrazoom.sr.core.Spectro.NV], new double[64]);
+                    float lo = (float) liveLo, hi = (float) liveHi; if (Float.isNaN(lo) || Float.isNaN(hi) || hi <= lo) { float[] r = app.ultrazoom.sr.core.Spectro.range(val, n); lo = r[0]; hi = r[1]; if (!(hi > lo)) hi = lo + 1e-6f; }
+                    app.ultrazoom.sr.core.Spectro.colorize(val, n, lo, hi, px); out = Bitmap.createBitmap(px, W, H, Bitmap.Config.ARGB_8888);
+                }
+            } catch (Throwable t) { /* skip this frame */ }
+            final Bitmap fo = out; final app.ultrazoom.sr.core.Spectro.Stat fs = st;
+            ui.post(new Runnable() { public void run() {
+                liveBusy = false;
+                if (fo != null && mapOn) mapView.setImageBitmap(fo);
+                if (fs != null && fs.n > 0) { String t = liveReader != null ? liveReader.text(fs) : ""; readout = t != null && t.length() > 0 ? t : liveName + "  " + String.format(Locale.US, "%.4g", fs.value); ov.invalidate(); }
+                ui.postDelayed(self, map ? 40 : 120);
+            } });
+        } });
+    } };
 
     // ------------------------------------------------------------------ stored settings
     private void loadFixed() {
@@ -219,11 +260,12 @@ public class SnapActivity extends Activity implements TextureView.SurfaceTexture
 
     @Override protected void onResume() {
         super.onResume(); camT = new HandlerThread("snap-cam"); camT.start(); camH = new Handler(camT.getLooper());
+        liveT = new HandlerThread("snap-live"); liveT.start(); liveH = new Handler(liveT.getLooper()); liveBusy = false; ui.removeCallbacks(liveTick); ui.postDelayed(liveTick, 700);
         if (camId == null) warn = Ui.s("No camera available", "Nessuna fotocamera disponibile");
         openCam(); ui.postDelayed(new Runnable() { public void run() { openCam(); } }, 400);
     }
 
-    @Override protected void onPause() { super.onPause(); final HandlerThread t = camT; if (camH != null) camH.post(new Runnable() { public void run() { closeCam(); t.quitSafely(); } }); camH = null; camT = null; }
+    @Override protected void onPause() { super.onPause(); ui.removeCallbacks(liveTick); if (liveT != null) liveT.quitSafely(); liveT = null; liveH = null; final HandlerThread t = camT; if (camH != null) camH.post(new Runnable() { public void run() { closeCam(); t.quitSafely(); } }); camH = null; camT = null; }
 
     @Override public void onSurfaceTextureAvailable(SurfaceTexture s, int w, int h) { openCam(); }
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture s, int w, int h) { if (pv != null) try { s.setDefaultBufferSize(pv.getWidth(), pv.getHeight()); } catch (Throwable t) { /* surface gone */ } }
@@ -239,6 +281,10 @@ public class SnapActivity extends Activity implements TextureView.SurfaceTexture
             if (area < 1f) {   // the square that will be measured
                 float side = Math.min(w, h) * area, x0 = (w - side) / 2, y0 = (h - side) / 2;
                 p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Ui.dp(3)); p.setColor(0xFF000000); c.drawRect(x0, y0, x0 + side, y0 + side, p); p.setStrokeWidth(Ui.dp(1.5f)); p.setColor(Ui.led); c.drawRect(x0, y0, x0 + side, y0 + side, p); p.setStyle(Paint.Style.FILL);
+            }
+            if (readout.length() > 0) {   // live value of the square, large, under the square
+                String[] ls = readout.split("\n"); p.setTextAlign(Paint.Align.CENTER); float yb = Math.min(h - Ui.dp(14) - Ui.dp(22) * (ls.length - 1), (h + Math.min(w, h) * Math.min(area, 0.6f)) / 2 + Ui.dp(30));
+                for (int q = 0; q < ls.length && q < 3; q++) { p.setTextSize(Ui.dp(q == 0 ? 17 : 13)); float tw = p.measureText(ls[q]); if (tw > w - Ui.dp(16)) p.setTextSize(p.getTextSize() * (w - Ui.dp(16)) / tw); tw = p.measureText(ls[q]); p.setColor(0xC0000000); c.drawRect(w / 2f - tw / 2 - Ui.dp(6), yb + q * Ui.dp(22) - Ui.dp(17), w / 2f + tw / 2 + Ui.dp(6), yb + q * Ui.dp(22) + Ui.dp(6), p); p.setColor(q == 0 ? 0xFFFFFFFF : 0xFFD0D0D0); c.drawText(ls[q], w / 2f, yb + q * Ui.dp(22), p); }
             }
             p.setColor(0xB0000000); c.drawRect(0, 0, w, Ui.dp(52), p);
             p.setColor(0xFFFFFFFF); p.setTextAlign(Paint.Align.LEFT); p.setTextSize(Ui.dp(13));

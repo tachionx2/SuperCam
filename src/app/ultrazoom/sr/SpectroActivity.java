@@ -192,7 +192,13 @@ public class SpectroActivity extends Activity {
             case T_MODEL: modelDialog(); return;
             case T_SAMPLE: sampleDialog("", ""); return;
             case T_REFR: refractionDialog(); return;
-            case T_NORM: cal.norm = !cal.norm; view.msg = cal.norm ? Ui.s("R, G, B are now shares of their sum: brightness and shading are removed, only the colour remains", "R, G, B sono ora quote della loro somma: luminosit\u00E0 e ombre spariscono, resta solo il colore") : ""; break;
+            case T_NORM:
+                if (model != null) {   // a project decides for itself: its variables are built either on the absolute or on the normalised channels
+                    if (model.imported) { view.msg = Ui.s("Imported model: it uses the channels it was built with (", "Modello importato: usa i canali con cui \u00E8 stato creato (") + (model.norm ? Ui.s("normalised", "normalizzati") : Ui.s("absolute", "assoluti")) + ")"; view.invalidate(); return; }
+                    model.norm = !model.norm; view.msg = model.norm ? Ui.s("Project on NORMALISED channels: every variable (shares, absorbances, colour) is built on R, G, B divided by their sum, after dark and white. Brightness, lamp power and sensor gain no longer matter.", "Progetto su canali NORMALIZZATI: ogni variabile (quote, assorbanze, colore) \u00E8 costruita su R, G, B divisi per la loro somma, dopo nero e bianco. Luminosit\u00E0, potenza della lampada e guadagno del sensore non contano pi\u00F9.") : Ui.s("Project on ABSOLUTE channels (brightness counts)", "Progetto su canali ASSOLUTI (la luminosit\u00E0 conta)");
+                    refresh(); refit(); return;
+                }
+                cal.norm = !cal.norm; view.msg = cal.norm ? Ui.s("R, G, B are now shares of their sum: brightness and shading are removed, only the colour remains", "R, G, B sono ora quote della loro somma: luminosit\u00E0 e ombre spariscono, resta solo il colore") : ""; break;
             case T_WHITE: case T_DARK: {
                 boolean w = id == T_WHITE;
                 if ((w ? cal.white : cal.dark) != null) { if (w) cal.white = null; else cal.dark = null; view.msg = Ui.s("Reference removed", "Riferimento rimosso"); break; }
@@ -222,7 +228,7 @@ public class SpectroActivity extends Activity {
         tabs[T_INDEX].set(curName.length() > 20 ? curName.substring(0, 19) + "\u2026" : curName, !modelOn()); tabs[T_INDEX].setAlpha(modelOn() ? 0.45f : 1f);
         tabs[T_MODEL].set(model == null ? "\u2013" : (model.name.length() > 15 ? model.name.substring(0, 14) + "\u2026" : model.name), modelOn());
         tabs[T_SAMPLE].set(model == null ? "\u2013" : "+ " + model.samples.size(), model != null); tabs[T_SAMPLE].setAlpha(model == null ? 0.4f : 1f);
-        tabs[T_NORM].set(modelOn() ? Ui.s("model", "modello") : cal.norm ? "\u03A3 ON" : "OFF", cal.norm && !modelOn()); tabs[T_NORM].setAlpha(modelOn() ? 0.4f : 1f);
+        tabs[T_NORM].set((model != null ? model.norm : cal.norm) ? "\u03A3 ON" : "OFF", model != null ? model.norm : cal.norm); tabs[T_NORM].setAlpha(model != null && model.imported ? 0.5f : 1f);
         tabs[T_WHITE].set(cal.white != null ? (emissionNow() ? Ui.s("unused", "non usato") : "OK") : Ui.s("set", "imposta"), cal.white != null && !emissionNow());
         tabs[T_DARK].set(cal.dark != null ? "OK" : Ui.s("set", "imposta"), cal.dark != null);
         tabs[T_AREA].set(AREAS[areaIdx] >= 1f ? Ui.s("ALL", "TUTTO") : Math.round(AREAS[areaIdx] * 100) + "%", false);
@@ -246,7 +252,15 @@ public class SpectroActivity extends Activity {
     /** Open the measuring camera: one picture of the sample, taken with fixed settings if the user fixed them. */
     private void takeMeasure() {
         if (working) return;
-        try { Intent i = new Intent(this, SnapActivity.class); i.putExtra("area", AREAS[areaIdx]); startActivityForResult(i, 5); } catch (Throwable t) { view.msg = String.valueOf(t.getMessage()); view.invalidate(); }
+        try {
+            // what the measuring camera shows live: the same quantity (index, formula or model), references and scale as this screen
+            final boolean mo = modelOn(); Spectro.Cal c = cal.copy(); if (mo) c.norm = model.norm;
+            SnapActivity.liveFn = fn(); SnapActivity.liveCal = c; SnapActivity.liveEm = emissionNow(); SnapActivity.liveName = mo ? model.name : curName;
+            boolean cls = mo && model.classify; SnapActivity.liveLo = cls ? 0 : !mo && fixedScale ? pLo : Double.NaN; SnapActivity.liveHi = cls ? Math.max(1, model.classes.length - 1) : !mo && fixedScale ? pHi : Double.NaN;
+            SnapActivity.liveHeavy = mo && model.algo != Chemo.A_LINEAR;
+            SnapActivity.liveReader = new SnapActivity.Reader() { public String text(Spectro.Stat s) { try { return resultText(s); } catch (Throwable t) { return ""; } } };
+            Intent i = new Intent(this, SnapActivity.class); i.putExtra("area", AREAS[areaIdx]); startActivityForResult(i, 5);
+        } catch (Throwable t) { view.msg = String.valueOf(t.getMessage()); view.invalidate(); }
     }
 
     /** After a measurement picture: show it, measure the centre square and, if a project is open, ask at once what the sample is. */
@@ -315,7 +329,7 @@ public class SpectroActivity extends Activity {
         final LabActivity.Src s = src; final Spectro.Fn e = fn();
         if (s == null || e == null) return;
         final boolean mo = modelOn(), cls = mo && model.classify;
-        final int g = ++gen; final Spectro.Cal c = cal.copy(); if (mo) c.norm = false; final boolean em = emissionNow();
+        final int g = ++gen; final Spectro.Cal c = cal.copy(); if (mo) c.norm = model.norm; final boolean em = emissionNow();
         final boolean fix = cls || (!mo && fixedScale && !Double.isNaN(pLo) && !Double.isNaN(pHi)); final double flo = cls ? 0 : pLo, fhi = cls ? Math.max(1, model.classes.length - 1) : pHi;
         bg.post(new Runnable() { public void run() {
             try {
@@ -361,8 +375,8 @@ public class SpectroActivity extends Activity {
         return w;
     }
 
-    /** Quantities of the measured area as a model sees them (referenced signal, never normalised). */
-    private double[] plainVars(Spectro.Stat s) { double[] v = new double[Spectro.NV]; Spectro.vars((float) s.sig[0], (float) s.sig[1], (float) s.sig[2], null, true, Spectro.NEED_ALL, v); return v; }
+    /** Quantities of the measured area as a model sees them (referenced signal; on the normalised channels if the model was built that way). */
+    private double[] plainVars(Spectro.Stat s) { double[] v = new double[Spectro.NV]; Spectro.Cal nc = null; if (model != null && model.norm) { nc = new Spectro.Cal(); nc.norm = true; } Spectro.vars((float) s.sig[0], (float) s.sig[1], (float) s.sig[2], nc, true, Spectro.NEED_ALL, v); return v; }
 
     /** Result line: value with unit, or class with its probability. */
     private String resultText(Spectro.Stat s) {
@@ -424,7 +438,7 @@ public class SpectroActivity extends Activity {
         if (model != null) {
             items.add(Ui.s("Export model and data", "Esporta modello e dati")); items.add(Ui.s("Samples (list, delete)", "Campioni (elenco, elimina)"));
             items.add(model.imported ? Ui.s("Discard the imported model, build one from the phone samples only", "Scarta il modello importato, creane uno dai soli campioni del telefono") : Ui.s("Rebuild the model now", "Ricalcola ora il modello")); items.add(Ui.s("Delete this project", "Elimina questo progetto"));
-            if (!model.imported) items.add(Ui.s("Method: ", "Metodo: ") + methodName(model.train));
+            if (!model.imported) { items.add(Ui.s("Method: ", "Metodo: ") + methodName(model.train)); items.add(Ui.s("Channels: ", "Canali: ") + (model.norm ? Ui.s("NORMALISED (brightness factored out)", "NORMALIZZATI (luminosit\u00E0 esclusa)") : Ui.s("absolute", "assoluti")) + "\n" + Ui.s("Tap to switch: the model is rebuilt from the same samples", "Tocca per cambiare: il modello viene ricalcolato dagli stessi campioni")); }
         }
         new Ui.Dlg(this).setTitle(Ui.s("Projects and models", "Progetti e modelli")).setItems(items.toArray(new String[0]), new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface d, int w) {
@@ -436,6 +450,7 @@ public class SpectroActivity extends Activity {
                 else if (a == 2) exportModel();
                 else if (a == 3) samplesDialog();
                 else if (a == 6) methodDialog();
+                else if (a == 7) tabClick(T_NORM);
                 else if (a == 4) { if (model.imported) { model.imported = false; if (model.kind == Chemo.K_AUTO) model.kind = model.classify ? Chemo.K_CLASS : Chemo.K_QUANT; } refit(); }
                 else if (a == 5) new Ui.Dlg(SpectroActivity.this).setMessage(Ui.s("Delete the model \"", "Eliminare il modello \"") + model.name + Ui.s("\" and its samples?", "\" e i suoi campioni?")).setNegativeButton(Ui.s("Cancel", "Annulla"), null)
                         .setPositiveButton(Ui.s("Delete", "Elimina"), new DialogInterface.OnClickListener() { public void onClick(DialogInterface d2, int w2) { if (modelFile != null) modelFile.delete(); activate(null, null); } }).show();
@@ -797,7 +812,7 @@ public class SpectroActivity extends Activity {
 
     // ------------------------------------------------------------------ guide
     private void guide() {
-        String en = "QUICK START - MEASURE A SAMPLE\n1. PROJECT: create one (QUANTITY for a number, CLASS for a kind).\n2. MEASURE (top): the camera opens. Put the sample inside the square. Press SETTINGS once to FIX exposure, ISO and white balance (they stay fixed for all the next measurements, also on other days), then MEASURE.\n3. The app asks at once what the sample is (its class, or its true value): it goes into the list of the project.\n4. Repeat for every sample. From 8 samples on, PROJECT > Method lets you choose linear, PLS, forest, SVM, neural network or the best one. With the model active, every new MEASURE shows the prediction.\nIMAGE and VIDEO do the same with files from the gallery.\n\nCURRENT INDEX\n" + curName + "\n" + curInfo + "\n\n"
+        String en = "QUICK START - MEASURE A SAMPLE\n1. PROJECT: create one (QUANTITY for a number, CLASS for a kind).\n2. MEASURE (top): the camera opens. Put the sample inside the square. Press SETTINGS once to FIX exposure, ISO and white balance (they stay fixed for all the next measurements, also on other days), then MEASURE.\n3. The app asks at once what the sample is (its class, or its true value): it goes into the list of the project.\nLIVE: in the measuring camera the value of the square is shown all the time, and MAP paints the whole picture with the chosen quantity, live.\nNORM: with a project open it decides whether the project is built on normalised channels (R, G, B divided by their sum after dark and white; absorbances and colour too): use it when the light or the distance can change.\n4. Repeat for every sample. From 8 samples on, PROJECT > Method lets you choose linear, PLS, forest, SVM, neural network or the best one. With the model active, every new MEASURE shows the prediction.\nIMAGE and VIDEO do the same with files from the gallery.\n\nCURRENT INDEX\n" + curName + "\n" + curInfo + "\n\n"
                 + "HOW TO MEASURE\n1. Lock the exposure on the camera screen (manual shutter, ISO and white balance) so that every picture is comparable.\n"
                 + "2. DARK REF: tap an area with no light (lens covered, or lamp off) and press DARK REF. It removes the sensor offset and stray light.\n"
                 + "3. WHITE REF: tap a white card (reflection) or the empty cuvette / water (transmission) and press WHITE REF. From then on signal = (S - dark) / (white - dark) and the absorbance is -log10 of it.\n"
@@ -809,7 +824,7 @@ public class SpectroActivity extends Activity {
                 + "CALIBRATED MODELS\nPROJECT > New: measure known samples and add each with SAMPLE (type or say what it is: a value for quantities, a name for classes). From 3 values or 2 classes the phone fits the model, picks the variables by cross-validation and shows the error; every new sample refines it. In PROJECT > Method you choose how the model is built: linear, PLS, random forest, SVM, neural network, or the best of all by cross-validation (the non-linear ones need 8 samples, and many more to be reliable). Each project keeps its own samples; PROJECT > Samples lists and deletes them. A model replaces the INDEX and also drives the live view.\n"
                 + "Export writes the model (JSON) and the data table (CSV, one line per sample with all quantities) to Download/UltraZoom, for training on a computer. Import reads a JSON with name, unit, features (formulas), coef and intercept (or classes, class_coef, class_intercept; optional mean and scale for standardised coefficients), or a CSV with one line per term: term;coefficient. A PLS model is imported as its final regression vector. Non-linear models are imported too: neural networks (MLP), tree ensembles (random forest, extra trees, gradient boosting) and support vector machines, written by the Python tool uz_model_export.py from scikit-learn. With an imported model, SAMPLE shows the prediction and lets you confirm or correct it: the model is refined (offset and slope, or one offset per class, plus a local memory of the corrections) while its classes never change.\n\n"
                 + "LIMITS\nNormal pictures are processed by the phone (white balance, tone curve, colour matrix): values are repeatable on one phone with fixed settings, not absolute. Water, moisture and polymer type need near infrared and cannot be measured with R, G, B.";
-        String it = "PER INIZIARE - MISURARE UN CAMPIONE\n1. PROGETTO: creane uno (QUANTITÀ per un numero, CLASSE per una tipologia).\n2. MISURA (in alto): si apre la fotocamera. Metti il campione dentro il riquadro. Premi una volta SETTAGGI per FISSARE esposizione, ISO e bilanciamento del bianco (restano fissi per tutte le misure successive, anche nei giorni dopo), poi MISURA.\n3. L'app chiede subito che cos'è il campione (la sua classe, oppure il suo valore vero): finisce nell'elenco del progetto.\n4. Ripeti per ogni campione. Da 8 campioni in poi, PROGETTO > Metodo permette di scegliere lineare, PLS, foresta, SVM, rete neurale oppure il migliore. Con il modello attivo, ogni nuova MISURA mostra la predizione.\nIMMAGINE e VIDEO fanno lo stesso con file della galleria.\n\nINDICE ATTUALE\n" + curName + "\n" + curInfo + "\n\n"
+        String it = "PER INIZIARE - MISURARE UN CAMPIONE\n1. PROGETTO: creane uno (QUANTITÀ per un numero, CLASSE per una tipologia).\n2. MISURA (in alto): si apre la fotocamera. Metti il campione dentro il riquadro. Premi una volta SETTAGGI per FISSARE esposizione, ISO e bilanciamento del bianco (restano fissi per tutte le misure successive, anche nei giorni dopo), poi MISURA.\n3. L'app chiede subito che cos'è il campione (la sua classe, oppure il suo valore vero): finisce nell'elenco del progetto.\nDAL VIVO: nella fotocamera di misura il valore del riquadro si legge sempre, e MAPPA colora tutta l'immagine con la grandezza scelta, in tempo reale.\nNORM: con un progetto aperto decide se il progetto \u00E8 costruito sui canali normalizzati (R, G, B divisi per la loro somma dopo nero e bianco; anche assorbanze e colore): usalo quando la luce o la distanza possono cambiare.\n4. Ripeti per ogni campione. Da 8 campioni in poi, PROGETTO > Metodo permette di scegliere lineare, PLS, foresta, SVM, rete neurale oppure il migliore. Con il modello attivo, ogni nuova MISURA mostra la predizione.\nIMMAGINE e VIDEO fanno lo stesso con file della galleria.\n\nINDICE ATTUALE\n" + curName + "\n" + curInfo + "\n\n"
                 + "COME SI MISURA\n1. Blocca l'esposizione nella schermata di scatto (tempo, ISO e bilanciamento del bianco manuali), cos\u00EC ogni foto \u00E8 confrontabile.\n"
                 + "2. RIF. NERO: tocca un'area senza luce (obiettivo coperto, o lampada spenta) e premi RIF. NERO. Toglie l'offset del sensore e la luce parassita.\n"
                 + "3. RIF. BIANCO: tocca un cartoncino bianco (riflessione) oppure la cuvetta vuota / l'acqua (trasmissione) e premi RIF. BIANCO. Da quel momento segnale = (S - nero) / (bianco - nero) e l'assorbanza \u00E8 il suo -log10.\n"

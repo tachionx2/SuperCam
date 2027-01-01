@@ -33,6 +33,8 @@ public final class Chemo {
     public static final class Model implements Spectro.Fn {
         public String name = "", unit = "", note = "";
         public int kind = K_AUTO, algo = A_LINEAR;
+        /** Built on the normalised channels (shares of R+G+B, brightness factored out): all variables, absorbances included. */
+        public boolean norm;
         /** How the phone builds the model from its samples (T_*), which method was finally used and the cross-validated error of each one tried. */
         public int train = T_AUTO; public String trained = "", cvNote = "";
         public boolean classify, emission, white, imported;
@@ -256,6 +258,10 @@ public final class Chemo {
 
     /** All quantities (see Spectro.VARS) of a stored sample. */
     public static void varsOf(Sample s, double[] v) { Spectro.vars((float) s.r, (float) s.g, (float) s.b, null, true, Spectro.NEED_ALL, v); }
+    private static final Spectro.Cal NORM = new Spectro.Cal(); static { NORM.norm = true; }
+    /** Quantities of a sample as a model sees them; `norm` = built on the normalised channels (brightness factored out). */
+    public static void varsOf(Sample s, double[] v, boolean norm) { Spectro.vars((float) s.r, (float) s.g, (float) s.b, norm ? NORM : null, true, Spectro.NEED_ALL, v); }
+    private static volatile boolean fitNorm;   // set by fit() / refine() for the helpers that build the design matrix
 
     // ------------------------------------------------------------------ what the user said
     /** "beer 5,2 %" -> label "beer", value 5.2; "extra virgin oil" -> label only; "12" -> value only. Returns {label, Double or null}. */
@@ -341,6 +347,7 @@ public final class Chemo {
      * cross-validation. An imported model is refined instead (see refine). Needs 8 samples for the non-linear methods.
      */
     public static void fit(Model m) {
+        fitNorm = m.norm;
         if (m.imported) { refine(m); return; }
         fitLinear(m); m.trained = TRAIN[T_AUTO]; m.cvNote = "";
         if (m.train == T_AUTO || m.status == S_EMPTY) return;
@@ -366,7 +373,7 @@ public final class Chemo {
         m.kern = win.kern; m.gamma = win.gamma; m.coef0 = win.coef0; m.degree = win.degree; m.sv = win.sv; m.dual = win.dual; m.rho = win.rho; m.nsv = win.nsv;
         span(m, X); m.compile(); m.trained = TRAIN[winAlg]; m.nFit = n;
         double[] v = new double[Spectro.NV], st = new double[64]; double se = 0; int ok = 0;
-        for (int i = 0; i < n; i++) { varsOf(use.get(i), v); double o = m.eval(v, st); if (quant) se += (o - y[i]) * (o - y[i]); else if ((int) o == cls[i]) ok++; }
+        for (int i = 0; i < n; i++) { varsOf(use.get(i), v, m.norm); double o = m.eval(v, st); if (quant) se += (o - y[i]) * (o - y[i]); else if ((int) o == cls[i]) ok++; }
         if (quant) { m.rmsec = Math.sqrt(se / n); m.rmsecv = winCv; m.r2cv = sy > 0 ? 1 - winCv * winCv * n / sy : Double.NaN; } else m.accCv = 1 - winCv;
     }
 
@@ -548,7 +555,7 @@ public final class Chemo {
             for (Sample s : m.samples) if (!Double.isNaN(s.value)) use.add(s);
             int n = use.size(); if (n == 0) return;
             double[] y = new double[n], p = new double[n]; double[][] X = new double[n][];
-            for (int i = 0; i < n; i++) { varsOf(use.get(i), v); X[i] = memPoint(v); p[i] = m.eval(v, st); y[i] = use.get(i).value; }
+            for (int i = 0; i < n; i++) { varsOf(use.get(i), v, m.norm); X[i] = memPoint(v); p[i] = m.eval(v, st); y[i] = use.get(i).value; }
             double my = mean(y), mp = mean(p), sxy = 0, sxx = 0; for (int i = 0; i < n; i++) { sxy += (p[i] - mp) * (y[i] - my); sxx += (p[i] - mp) * (p[i] - mp); }
             double b = n >= 3 && sxx > 1e-12 ? sxy / sxx : 1; if (b < 0.2 || b > 5) b = 1;
             m.adjB = b; m.adjA = my - b * mp; m.status = S_ADJUSTED; m.nFit = n;
@@ -562,7 +569,7 @@ public final class Chemo {
         for (Sample s : m.samples) if (m.classIndex(s.label) >= 0) use.add(s);
         int n = use.size(), k = m.classes.length; if (n == 0) return;
         double[][] sc = new double[n][k], X = new double[n][]; int[] c = new int[n]; int ok0 = 0;
-        for (int i = 0; i < n; i++) { varsOf(use.get(i), v); X[i] = memPoint(v); System.arraycopy(m.scores(v, st), 0, sc[i], 0, k); c[i] = m.classIndex(use.get(i).label); if (argmax(sc[i], null, k) == c[i]) ok0++; }
+        for (int i = 0; i < n; i++) { varsOf(use.get(i), v, m.norm); X[i] = memPoint(v); System.arraycopy(m.scores(v, st), 0, sc[i], 0, k); c[i] = m.classIndex(use.get(i).label); if (argmax(sc[i], null, k) == c[i]) ok0++; }
         // class offsets: penalised multinomial likelihood, so that a few corrections move the scores only a little
         double[] bias = new double[k], pr = new double[k];
         for (int it = 0; it < 300; it++) {
@@ -592,7 +599,7 @@ public final class Chemo {
     private static double[][] design(List<Sample> ss, String[] feats) {
         Spectro.Expr[] e = new Spectro.Expr[feats.length]; for (int i = 0; i < e.length; i++) e[i] = Spectro.compile(feats[i]);
         double[][] X = new double[ss.size()][e.length]; double[] v = new double[Spectro.NV], st = new double[64];
-        for (int r = 0; r < X.length; r++) { varsOf(ss.get(r), v); for (int i = 0; i < e.length; i++) { double f = e[i].eval(v, st); X[r][i] = Double.isNaN(f) || Double.isInfinite(f) ? 0 : f; } }
+        for (int r = 0; r < X.length; r++) { varsOf(ss.get(r), v, fitNorm); for (int i = 0; i < e.length; i++) { double f = e[i].eval(v, st); X[r][i] = Double.isNaN(f) || Double.isInfinite(f) ? 0 : f; } }
         return X;
     }
 
@@ -749,6 +756,7 @@ public final class Chemo {
         m.rmsec = num(o.get("rmsec"), Double.NaN); m.rmsecv = num(o.get("rmsecv"), Double.NaN); m.r2cv = num(o.get("r2cv"), Double.NaN); m.accCv = num(o.get("accuracy_cv"), Double.NaN);
         m.adjA = num(o.get("adj_a"), 0); m.adjB = num(o.get("adj_b"), 1); m.nFit = (int) num(o.get("n_fit"), 0);
         m.train = (int) Math.max(0, Math.min(T_BEST, num(o.get("train"), T_AUTO))); m.trained = str(o.get("trained"), ""); m.cvNote = str(o.get("cv_note"), "");
+        m.norm = o.containsKey("normalised") && Boolean.TRUE.equals(o.get("normalised"));
         m.kind = o.containsKey("kind") ? (int) num(o.get("kind"), K_AUTO) : m.features.length > 0 ? (m.classify ? K_CLASS : K_QUANT) : K_AUTO;
         for (Object so : list(o.get("samples"))) if (so instanceof Map) {
             Map<String, Object> q = (Map<String, Object>) so; Sample s = new Sample(); s.name = str(q.get("name"), ""); s.label = str(q.get("label"), ""); s.value = num(q.get("value"), Double.NaN);
@@ -791,7 +799,7 @@ public final class Chemo {
 
     public static String toJson(Model m, boolean withSamples) {
         Map<String, Object> o = new LinkedHashMap<String, Object>();
-        o.put("name", m.name); o.put("unit", m.unit); o.put("note", m.note); o.put("type", m.classify ? "class" : "quant"); o.put("kind", m.kind); o.put("algorithm", ALGO[m.algo]); o.put("train", m.train); o.put("trained", m.trained); o.put("cv_note", m.cvNote);
+        o.put("name", m.name); o.put("unit", m.unit); o.put("note", m.note); o.put("type", m.classify ? "class" : "quant"); o.put("kind", m.kind); o.put("normalised", m.norm); o.put("algorithm", ALGO[m.algo]); o.put("train", m.train); o.put("trained", m.trained); o.put("cv_note", m.cvNote);
         List<Object> f = new ArrayList<Object>(); for (String s : m.features) f.add(s); o.put("features", f);
         if (m.classify) { List<Object> c = new ArrayList<Object>(); for (String s : m.classes) c.add(s); o.put("classes", c); }
         if (m.algo != A_LINEAR) section(m, o);
