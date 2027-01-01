@@ -75,6 +75,8 @@ public class SpectroActivity extends Activity {
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(Ui.bg); root.setFitsSystemWindows(true);
         LinearLayout top = new LinearLayout(this);
         top.addView(btn("\u25C4 CAM", "", new Runnable() { public void run() { finish(); } }), lp(0, Ui.dp(40), 1));
+        Ui.LedButton mb = btn(Ui.s("MEASURE", "MISURA"), "\u25C9", new Runnable() { public void run() { takeMeasure(); } }); mb.on = true;
+        top.addView(mb, lp(0, Ui.dp(40), 1.2f));
         top.addView(btn(Ui.s("IMAGE", "IMMAGINE"), "", new Runnable() { public void run() { pickDoc("image/*", 1); } }), lp(0, Ui.dp(40), 1.3f));
         top.addView(btn("VIDEO", "", new Runnable() { public void run() { pickDoc("video/*", 2); } }), lp(0, Ui.dp(40), 1));
         top.addView(btn("CSV", "", new Runnable() { public void run() { exportDialog(); } }), lp(0, Ui.dp(40), 0.8f));
@@ -241,7 +243,26 @@ public class SpectroActivity extends Activity {
         try { startActivityForResult(i, rc); } catch (Throwable t) { view.msg = String.valueOf(t.getMessage()); view.invalidate(); }
     }
 
+    /** Open the measuring camera: one picture of the sample, taken with fixed settings if the user fixed them. */
+    private void takeMeasure() {
+        if (working) return;
+        try { Intent i = new Intent(this, SnapActivity.class); i.putExtra("area", AREAS[areaIdx]); startActivityForResult(i, 5); } catch (Throwable t) { view.msg = String.valueOf(t.getMessage()); view.invalidate(); }
+    }
+
+    /** After a measurement picture: show it, measure the centre square and, if a project is open, ask at once what the sample is. */
+    private void measured(String path, String note) {
+        try { setSrc(new LabActivity.DecSrc(new java.io.FileInputStream(path)), null); }
+        catch (Throwable t) { view.msg = Ui.s("Cannot open the measurement: ", "Impossibile aprire la misura: ") + t.getMessage(); refresh(); return; }
+        view.msg = Ui.s("Measurement taken (", "Misura presa (") + note + ")" + (model == null ? Ui.s(". Open or create a PROJECT to collect samples and build a model.", ". Apri o crea un PROGETTO per raccogliere campioni e costruire un modello.") : "");
+        refresh(); final int g0 = gen;
+        if (model != null) ui.postDelayed(new Runnable() { int tries; public void run() {
+            if (isFinishing() || working) return; if (stat != null && stat.n > 0) { sampleDialog("", ""); return; }
+            if (++tries < 40) ui.postDelayed(this, 150);
+        } }, 250);
+    }
+
     @Override protected void onActivityResult(int rc, int res, Intent data) {
+        if (rc == 5) { if (res == RESULT_OK && data != null && data.getStringExtra("file") != null) measured(data.getStringExtra("file"), String.valueOf(data.getStringExtra("note"))); return; }
         if (rc == 3) {   // speech: fill the sample form with what was heard, the user confirms with Add
             java.util.ArrayList<String> r = res == RESULT_OK && data != null ? data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS) : null;
             if (r == null || r.isEmpty()) { sampleDialog("", ""); return; }
@@ -776,7 +797,7 @@ public class SpectroActivity extends Activity {
 
     // ------------------------------------------------------------------ guide
     private void guide() {
-        String en = "CURRENT INDEX\n" + curName + "\n" + curInfo + "\n\n"
+        String en = "QUICK START - MEASURE A SAMPLE\n1. PROJECT: create one (QUANTITY for a number, CLASS for a kind).\n2. MEASURE (top): the camera opens. Put the sample inside the square. Press SETTINGS once to FIX exposure, ISO and white balance (they stay fixed for all the next measurements, also on other days), then MEASURE.\n3. The app asks at once what the sample is (its class, or its true value): it goes into the list of the project.\n4. Repeat for every sample. From 8 samples on, PROJECT > Method lets you choose linear, PLS, forest, SVM, neural network or the best one. With the model active, every new MEASURE shows the prediction.\nIMAGE and VIDEO do the same with files from the gallery.\n\nCURRENT INDEX\n" + curName + "\n" + curInfo + "\n\n"
                 + "HOW TO MEASURE\n1. Lock the exposure on the camera screen (manual shutter, ISO and white balance) so that every picture is comparable.\n"
                 + "2. DARK REF: tap an area with no light (lens covered, or lamp off) and press DARK REF. It removes the sensor offset and stray light.\n"
                 + "3. WHITE REF: tap a white card (reflection) or the empty cuvette / water (transmission) and press WHITE REF. From then on signal = (S - dark) / (white - dark) and the absorbance is -log10 of it.\n"
@@ -788,7 +809,7 @@ public class SpectroActivity extends Activity {
                 + "CALIBRATED MODELS\nPROJECT > New: measure known samples and add each with SAMPLE (type or say what it is: a value for quantities, a name for classes). From 3 values or 2 classes the phone fits the model, picks the variables by cross-validation and shows the error; every new sample refines it. In PROJECT > Method you choose how the model is built: linear, PLS, random forest, SVM, neural network, or the best of all by cross-validation (the non-linear ones need 8 samples, and many more to be reliable). Each project keeps its own samples; PROJECT > Samples lists and deletes them. A model replaces the INDEX and also drives the live view.\n"
                 + "Export writes the model (JSON) and the data table (CSV, one line per sample with all quantities) to Download/UltraZoom, for training on a computer. Import reads a JSON with name, unit, features (formulas), coef and intercept (or classes, class_coef, class_intercept; optional mean and scale for standardised coefficients), or a CSV with one line per term: term;coefficient. A PLS model is imported as its final regression vector. Non-linear models are imported too: neural networks (MLP), tree ensembles (random forest, extra trees, gradient boosting) and support vector machines, written by the Python tool uz_model_export.py from scikit-learn. With an imported model, SAMPLE shows the prediction and lets you confirm or correct it: the model is refined (offset and slope, or one offset per class, plus a local memory of the corrections) while its classes never change.\n\n"
                 + "LIMITS\nNormal pictures are processed by the phone (white balance, tone curve, colour matrix): values are repeatable on one phone with fixed settings, not absolute. Water, moisture and polymer type need near infrared and cannot be measured with R, G, B.";
-        String it = "INDICE ATTUALE\n" + curName + "\n" + curInfo + "\n\n"
+        String it = "PER INIZIARE - MISURARE UN CAMPIONE\n1. PROGETTO: creane uno (QUANTITÀ per un numero, CLASSE per una tipologia).\n2. MISURA (in alto): si apre la fotocamera. Metti il campione dentro il riquadro. Premi una volta SETTAGGI per FISSARE esposizione, ISO e bilanciamento del bianco (restano fissi per tutte le misure successive, anche nei giorni dopo), poi MISURA.\n3. L'app chiede subito che cos'è il campione (la sua classe, oppure il suo valore vero): finisce nell'elenco del progetto.\n4. Ripeti per ogni campione. Da 8 campioni in poi, PROGETTO > Metodo permette di scegliere lineare, PLS, foresta, SVM, rete neurale oppure il migliore. Con il modello attivo, ogni nuova MISURA mostra la predizione.\nIMMAGINE e VIDEO fanno lo stesso con file della galleria.\n\nINDICE ATTUALE\n" + curName + "\n" + curInfo + "\n\n"
                 + "COME SI MISURA\n1. Blocca l'esposizione nella schermata di scatto (tempo, ISO e bilanciamento del bianco manuali), cos\u00EC ogni foto \u00E8 confrontabile.\n"
                 + "2. RIF. NERO: tocca un'area senza luce (obiettivo coperto, o lampada spenta) e premi RIF. NERO. Toglie l'offset del sensore e la luce parassita.\n"
                 + "3. RIF. BIANCO: tocca un cartoncino bianco (riflessione) oppure la cuvetta vuota / l'acqua (trasmissione) e premi RIF. BIANCO. Da quel momento segnale = (S - nero) / (bianco - nero) e l'assorbanza \u00E8 il suo -log10.\n"

@@ -37,7 +37,7 @@ import app.ultrazoom.sr.core.Session;
 import app.ultrazoom.sr.core.Stacker;
 
 public class MainActivity extends Activity implements Cam.Cb, TextureView.SurfaceTextureListener {
-    static final String VERSION = "1.13.0";
+    static final String VERSION = "1.14.0";
     private static final int T_SHUTTER = 0, T_ISO = 1, T_EV = 2, T_WB = 3, T_FOCUS = 4, T_FRAMES = 5, T_INTERVAL = 6, T_SCALE = 7, T_KEEP = 8, T_TIMER = 9, T_BRACKET = 10, T_DEPTH = 11, T_SIZE = 12, T_AUDIO = 13, T_NEAR = 14, T_FAR = 15, T_MBAND = 16, T_MALPHA = 17, T_MTYPE = 18, T_PTYPE = 19, T_BASE = 20, T_CHAN = 21;
     private static final int MOTION = 10;
     static final float[] M_LOW = {0.15f, 0.8f, 2f, 0.05f, 5f}, M_HIGH = {0.6f, 2.5f, 7f, 0.3f, 12f};
@@ -49,7 +49,7 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
     private static final int[] FR_STACK = {6, 8, 10, 15, 20, 30, 45, 60, 80, 100}, DEPTHS = {5, 10, 20, 40, 70, 100}, SIZES = {0, 10, 20, 50, 100, 200};
     private static final long[] SHUTTERS = {125000L, 250000L, 500000L, 1000000L, 2000000L, 4000000L, 8000000L, 16666667L, 33333333L, 66666667L,
             125000000L, 250000000L, 500000000L, 1000000000L, 2000000000L, 4000000000L, 8000000000L, 15000000000L, 30000000000L, 60000000000L};
-    private static final int[] ISOS = {25, 32, 40, 50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800};
+    private static final int[] ISOS = {25, 32, 40, 50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000, 20000, 25600, 32000, 40000, 51200, 64000, 80000, 102400};
     private static final int[] FR_SR = {4, 6, 8, 10, 15, 20, 30}, FR_ASTRO = {1, 3, 5, 10, 15, 20, 30, 50, 100, 0}, FR_LUCKY = {30, 60, 100, 150, 200, 300, 500};
     private static final int[] INTERVALS = {0, 1, 2, 5, 10, 20, 30, 60}, KEEPS = {5, 10, 20, 30, 50, 75, 100}, TIMERS = {0, 2, 5, 10};
     private static final float[] SCALES = {0, 1, 1.5f, 2, 3, 4};
@@ -172,7 +172,7 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
         if (i.manual) { for (long v : SHUTTERS) if (v >= i.exp.getLower() && v <= i.exp.getUpper()) sv.add(v); if (sv.isEmpty() || sv.get(sv.size() - 1) < i.exp.getUpper() * 0.8) sv.add(i.exp.getUpper()); }
         shutterVals = new long[sv.size()]; for (int k = 0; k < sv.size(); k++) shutterVals[k] = sv.get(k);
         ArrayList<Integer> iv = new ArrayList<Integer>();
-        if (i.manual) { for (int v : ISOS) if (v >= i.iso.getLower() && v <= i.iso.getUpper()) iv.add(v); if (iv.isEmpty()) iv.add(i.iso.getLower()); }
+        if (i.manual) { for (int v : ISOS) if (v >= i.iso.getLower() && v <= i.iso.getUpper()) iv.add(v); if (iv.isEmpty()) iv.add(i.iso.getLower()); if (iv.get(iv.size() - 1) < i.iso.getUpper() * 0.9) iv.add(i.iso.getUpper()); }   // always up to the highest sensitivity this camera allows
         isoVals = new int[iv.size()]; for (int k = 0; k < iv.size(); k++) isoVals[k] = iv.get(k);
         cam.zoom = Math.max(i.zoomMin, cam.zoom);
         if (i.minFocus <= 0 || !i.manual) { if (cam.afMode == 2) cam.afMode = 0; }
@@ -247,12 +247,12 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
         root.addView(zoomRow, lp(-1, Ui.dp(32), 0));
         // parameter tabs
         tabRow = new LinearLayout(this);
-        String[] caps = {Ui.s("SHUTTER", "TEMPO"), "ISO", "EV", "WB", Ui.s("FOCUS", "FUOCO"), Ui.s("FRAMES", "SCATTI"), Ui.s("INTERVAL", "PAUSA"), Ui.s("SR SCALE", "SCALA SR"), Ui.s("KEEP", "MIGLIORI"), "TIMER", "BRACKET", Ui.s("DEPTH", "PROFONDIT\u00C0"), Ui.s("3D WIDTH", "LARGH. 3D"), "AUDIO", Ui.s("NEAR LIMIT", "LIMITE VICINO"), Ui.s("FAR LIMIT", "LIMITE LONT."),
+        String[] caps = {Ui.s("SHUTTER", "TEMPO"), "ISO", "EV", "WB", Ui.s("FOCUS", "FUOCO"), Ui.s("FRAMES", "SCATTI"), Ui.s("INTERVAL", "PAUSA"), Ui.s("SUPER RES.", "SUPER RIS."), Ui.s("KEEP", "MIGLIORI"), "TIMER", "BRACKET", Ui.s("DEPTH", "PROFONDIT\u00C0"), Ui.s("3D WIDTH", "LARGH. 3D"), "AUDIO", Ui.s("NEAR LIMIT", "LIMITE VICINO"), Ui.s("FAR LIMIT", "LIMITE LONT."),
                 Ui.s("FREQ. BAND", "BANDA FREQ."), Ui.s("GAIN \u03B1", "GUADAGNO \u03B1"), Ui.s("AMPLIFY", "AMPLIFICA"), "PANORAMA", Ui.s("EYE DISTANCE", "DIST. OCCHI"), Ui.s("CHANNEL", "CANALE")};
         for (int k = 0; k < tabs.length; k++) {
             final int id = k;
             tabs[k] = btn(caps[k], "-", new Act() { public void run() { tab = id; bindDial(); refresh(); } });
-            tabRow.addView(tabs[k], lp(Ui.dp(74), Ui.dp(46), 0));
+            tabRow.addView(tabs[k], lp(Ui.dp(88), Ui.dp(48), 0));
         }
         HorizontalScrollView hs = new HorizontalScrollView(this); hs.setHorizontalScrollBarEnabled(false); hs.addView(tabRow);
         root.addView(hs, lp(-1, -2, 0));
@@ -445,7 +445,7 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
             case T_FOCUS: l = new String[FOCUS_STEPS + 1]; for (int k = 0; k <= FOCUS_STEPS; k++) l[k] = fmtFocus(focusDioptAt(k)); idx = focusIdx; break;
             case T_FRAMES: { int[] f = framesList(); l = new String[f.length]; for (int k = 0; k < l.length; k++) l[k] = f[k] == 0 ? "BULB" : String.valueOf(f[k]); idx = Math.min(l.length - 1, framesIdx()); break; }
             case T_INTERVAL: l = new String[INTERVALS.length]; for (int k = 0; k < l.length; k++) l[k] = INTERVALS[k] + "s"; idx = intervalIdx; break;
-            case T_SCALE: l = new String[SCALES.length]; for (int k = 0; k < l.length; k++) l[k] = SCALES[k] == 0 ? "AUTO" : (SCALES[k] == Math.rint(SCALES[k]) ? String.valueOf((int) SCALES[k]) : String.valueOf(SCALES[k])) + "x"; idx = scaleIdx; break;
+            case T_SCALE: l = new String[SCALES.length]; for (int k = 0; k < l.length; k++) l[k] = SCALES[k] == 0 ? "AUTO" : SCALES[k] == 1 ? "OFF" : (SCALES[k] == Math.rint(SCALES[k]) ? String.valueOf((int) SCALES[k]) : String.valueOf(SCALES[k])) + "x"; idx = scaleIdx; break;
             case T_KEEP: l = new String[KEEPS.length]; for (int k = 0; k < l.length; k++) l[k] = KEEPS[k] + "%"; idx = keepIdx; break;
             case T_BRACKET: l = BRACKETS; idx = bracketIdx; break;
             case T_DEPTH: l = new String[DEPTHS.length]; for (int k = 0; k < l.length; k++) l[k] = DEPTHS[k] + "%"; idx = depthIdx; break;
@@ -526,7 +526,7 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
         int[] f = framesList(); int fi = Math.min(f.length - 1, framesIdx());
         tabs[T_FRAMES].set(f[fi] == 0 ? "BULB" : String.valueOf(f[fi]), false);
         tabs[T_INTERVAL].set(INTERVALS[intervalIdx] + "s", intervalIdx > 0);
-        tabs[T_SCALE].set(SCALES[scaleIdx] == 0 ? "AUTO" : SCALES[scaleIdx] + "x", scaleIdx > 0);
+        tabs[T_SCALE].set(SCALES[scaleIdx] == 0 ? "AUTO" : SCALES[scaleIdx] == 1 ? "OFF" : (SCALES[scaleIdx] == Math.rint(SCALES[scaleIdx]) ? String.valueOf((int) SCALES[scaleIdx]) : String.valueOf(SCALES[scaleIdx])) + "x", scaleIdx > 0);
         tabs[T_KEEP].set(KEEPS[keepIdx] + "%", false);
         tabs[T_TIMER].set(TIMERS[timerIdx] == 0 ? "OFF" : TIMERS[timerIdx] + "s", timerIdx > 0);
         tabs[T_BRACKET].set(BRACKETS[bracketIdx], false); tabs[T_DEPTH].set(DEPTHS[depthIdx] + "%", false);

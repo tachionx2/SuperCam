@@ -60,7 +60,8 @@ final class Ui {
             p.setStyle(Paint.Style.FILL); p.setTypeface(MONO); p.setTextAlign(Paint.Align.CENTER);
             boolean two = caption.length() > 0 && value.length() > 0;
             if (caption.length() > 0) {
-                p.setTextSize(dp(two ? 9 : 11)); p.setColor(two ? textDim : (on ? led : text));
+                p.setTextSize(dp(two ? 9.5f : 11)); p.setColor(two ? textDim : (on ? led : text));
+                float cs = p.measureText(caption); if (cs > w - dp(8)) p.setTextSize(p.getTextSize() * (w - dp(8)) / cs);   // a caption never runs into its neighbours
                 if (!two && on && dark) p.setShadowLayer(dp(5), 0, 0, led);
                 c.drawText(caption, w / 2, two ? h * 0.36f : h / 2 + dp(4), p);
                 p.clearShadowLayer();
@@ -91,11 +92,14 @@ final class Ui {
         Listener listener;
         private float downX, startPos, pos; // pos = fractional index
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final float step;
+        private float step;
 
         Dial(Context c) { super(c); step = dp(46); }
 
-        void setItems(String[] l, int idx) { labels = l; index = Math.max(0, Math.min(l.length - 1, idx)); pos = index; invalidate(); }
+        void setItems(String[] l, int idx) {
+            // room for the longest label at its largest size, so that neighbours never overlap
+            p.setTypeface(MONO); p.setTextSize(dp(15)); float mx = 0; for (String s : l) mx = Math.max(mx, p.measureText(s)); step = Math.max(dp(46), mx + dp(16));
+            labels = l; index = Math.max(0, Math.min(l.length - 1, idx)); pos = index; invalidate(); }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
             switch (e.getActionMasked()) {
