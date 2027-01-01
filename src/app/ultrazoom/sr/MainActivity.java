@@ -37,7 +37,7 @@ import app.ultrazoom.sr.core.Session;
 import app.ultrazoom.sr.core.Stacker;
 
 public class MainActivity extends Activity implements Cam.Cb, TextureView.SurfaceTextureListener {
-    static final String VERSION = "1.14.0";
+    static final String VERSION = "1.15.0";
     private static final int T_SHUTTER = 0, T_ISO = 1, T_EV = 2, T_WB = 3, T_FOCUS = 4, T_FRAMES = 5, T_INTERVAL = 6, T_SCALE = 7, T_KEEP = 8, T_TIMER = 9, T_BRACKET = 10, T_DEPTH = 11, T_SIZE = 12, T_AUDIO = 13, T_NEAR = 14, T_FAR = 15, T_MBAND = 16, T_MALPHA = 17, T_MTYPE = 18, T_PTYPE = 19, T_BASE = 20, T_CHAN = 21;
     private static final int MOTION = 10;
     static final float[] M_LOW = {0.15f, 0.8f, 2f, 0.05f, 5f}, M_HIGH = {0.6f, 2.5f, 7f, 0.3f, 12f};
@@ -159,6 +159,7 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
     @Override public void onSurfaceTextureUpdated(SurfaceTexture s) { }
 
     private void openCamera() {
+        { boolean fm = prefs.getBoolean("forceManual", false); if (fm != Cam.forceManual) { Cam.forceManual = fm; cam.infos.clear(); } }
         if (cam.infos.isEmpty()) cam.scan();
         if (cam.infos.isEmpty()) { ov.msg = Ui.s("No usable camera found", "Nessuna fotocamera utilizzabile"); ov.invalidate(); return; }
         if (!tv.isAvailable()) return;
@@ -251,7 +252,7 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
                 Ui.s("FREQ. BAND", "BANDA FREQ."), Ui.s("GAIN \u03B1", "GUADAGNO \u03B1"), Ui.s("AMPLIFY", "AMPLIFICA"), "PANORAMA", Ui.s("EYE DISTANCE", "DIST. OCCHI"), Ui.s("CHANNEL", "CANALE")};
         for (int k = 0; k < tabs.length; k++) {
             final int id = k;
-            tabs[k] = btn(caps[k], "-", new Act() { public void run() { tab = id; bindDial(); refresh(); } });
+            tabs[k] = btn(caps[k], "-", new Act() { public void run() { tab = id; bindDial(); refresh(); if ((id == T_SHUTTER || id == T_ISO) && cam.info != null && !cam.info.manual) noManual(); } });
             tabRow.addView(tabs[k], lp(Ui.dp(88), Ui.dp(48), 0));
         }
         HorizontalScrollView hs = new HorizontalScrollView(this); hs.setHorizontalScrollBarEnabled(false); hs.addView(tabRow);
@@ -409,7 +410,7 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
         Cam.Info i = cam.info;
         if (i == null) return t <= T_FOCUS;
         switch (t) {
-            case T_SHUTTER: case T_ISO: return i.manual;
+            case T_SHUTTER: case T_ISO: return true;   // always shown: if this lens has no manual control, tapping them says so and what to do
             case T_EV: return i.aeComp != null && i.aeComp.getUpper() > i.aeComp.getLower();
             case T_FOCUS: return i.minFocus > 0;
             case T_FRAMES: return mode == Cam.SR || mode == Cam.ASTRO || mode == Cam.LUCKY || mode == Cam.STACK;
@@ -434,9 +435,9 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
         if (!tabVisible(tab)) tab = T_WB;
         String[] l; int idx = 0;
         switch (tab) {
-            case T_SHUTTER: l = new String[shutterVals.length]; for (int k = 0; k < l.length; k++) l[k] = fmtExp(shutterVals[k]);
+            case T_SHUTTER: if (shutterVals.length == 0) { l = new String[]{"AUTO"}; break; } l = new String[shutterVals.length]; for (int k = 0; k < l.length; k++) l[k] = fmtExp(shutterVals[k]);
                 idx = nearest(shutterVals, cam.expAuto ? Math.max(1, metaExp) : cam.expNs); break;
-            case T_ISO: l = new String[isoVals.length]; for (int k = 0; k < l.length; k++) l[k] = String.valueOf(isoVals[k]);
+            case T_ISO: if (isoVals.length == 0) { l = new String[]{"AUTO"}; break; } l = new String[isoVals.length]; for (int k = 0; k < l.length; k++) l[k] = String.valueOf(isoVals[k]);
                 idx = nearest(isoVals, cam.isoAuto ? metaIso : cam.iso); break;
             case T_EV: { int lo = i.aeComp.getLower(), hi = i.aeComp.getUpper(); l = new String[hi - lo + 1];
                 for (int k = 0; k < l.length; k++) l[k] = String.format(Locale.US, "%+.1f", (lo + k) * i.aeStep); idx = cam.ev - lo; break; }
@@ -1090,6 +1091,15 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
     }
 
     // ------------------------------------------------------------------ settings
+    /** Tapped TIME or ISO on a lens without manual control: say it plainly, and what can be done. */
+    private void noManual() {
+        StringBuilder ok = new StringBuilder(); for (Cam.Info q : cam.infos) if (q.manual && !q.front) ok.append(ok.length() > 0 ? ", " : "").append(q.label);
+        ov.msg = Ui.s("This lens does not let apps set shutter time and ISO (", "Questa ottica non lascia impostare tempo e ISO alle app (") + cam.info.why + "). "
+                + (ok.length() > 0 ? Ui.s("Lenses with manual control: ", "Ottiche con controllo manuale: ") + ok + Ui.s(" (LENS button). ", " (pulsante OTTICA). ") : "")
+                + Ui.s("Or try SET > Force manual time and ISO.", "Oppure prova SET > Forza tempo e ISO manuali.");
+        msgHold = System.currentTimeMillis() + 15000; ov.invalidate();
+    }
+
     private void settings() {
         final Dialog d = new Dialog(this, android.R.style.Theme_Material_NoActionBar);
         settingsDialog = d;
@@ -1106,6 +1116,7 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
             cyc(l, Ui.s("Detail recovery (deconvolution)", "Recupero dettaglio (deconvoluzione)"), "sharp", new String[]{"OFF", Ui.s("LOW", "BASSO"), Ui.s("MEDIUM", "MEDIO"), Ui.s("HIGH", "ALTO")}, 2, rebuild[0], false);
             tog(l, Ui.s("Robust merge (rejects moving objects)", "Fusione robusta (scarta oggetti in movimento)"), "robust", true, rebuild[0]);
             tog(l, Ui.s("Unprocessed frames for stacking (no ISP sharpening; softer preview while shooting)", "Scatti non elaborati per lo stacking (senza nitidezza ISP; anteprima pi\u00F9 morbida durante la raffica)"), "rawFrames", false, rebuild[0]);
+            tog(l, Ui.s("Force manual time and ISO on lenses that do not offer them (applies when the app is reopened; switch off if the picture goes wrong)", "Forza tempo e ISO manuali sulle ottiche che non li offrono (vale alla riapertura dell'app; spegni se l'immagine va male)"), "forceManual", false, rebuild[0]);
             tog(l, Ui.s("Astro: sigma-clipping (satellites, hot pixels)", "Astro: sigma-clipping (satelliti, hot pixel)"), "sigma", true, rebuild[0]);
             tog(l, Ui.s("Astro: also save 16-bit TIFF", "Astro: salva anche TIFF 16 bit"), "tiffAstro", true, rebuild[0]);
             tog(l, Ui.s("Always save 16-bit TIFF (Download/UltraZoom)", "Salva sempre TIFF 16 bit (Download/UltraZoom)"), "tiff", false, rebuild[0]);
@@ -1114,7 +1125,7 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
             TextView t = new TextView(MainActivity.this); t.setTextColor(Ui.textDim); t.setTextSize(12); t.setPadding(Ui.dp(4), Ui.dp(14), Ui.dp(4), Ui.dp(14));
             StringBuilder sb = new StringBuilder(Ui.s("Last shot:\n", "Ultimo scatto:\n") + prefs.getString("lastDiag", "-") + "\n\n" + Ui.s("Cameras found:\n", "Fotocamere rilevate:\n"));
             for (Cam.Info i : cam.infos) sb.append(String.format(Locale.US, "• %s  id %s  YUV %s%s  %s  zoom %.1f–%.0fx%s\n", i.label, i.id, i.yuv, i.raw ? "  RAW " + i.rawSize : "",
-                    i.manual ? Ui.s("manual ", "manuale ") + fmtExp(i.exp.getLower()) + "–" + fmtExp(i.exp.getUpper()) + " ISO " + i.iso.getLower() + "–" + i.iso.getUpper() : Ui.s("auto only", "solo auto"), i.zoomMin, i.zoomMax,
+                    (i.manual ? Ui.s("manual ", "manuale ") + fmtExp(i.exp.getLower()) + "–" + fmtExp(i.exp.getUpper()) + " ISO " + i.iso.getLower() + "–" + i.iso.getUpper() : Ui.s("auto only", "solo auto")) + " [" + i.why + "]", i.zoomMin, i.zoomMax,
                     i.natives.length > 1 ? "  " + java.util.Arrays.toString(i.natives) : ""));
             sb.append(Ui.s("\nThe aperture of phone lenses is fixed: exposure is controlled with shutter time and ISO. The longest shutter time is set by the phone maker; longer exposures are obtained by stacking (ASTRO mode, BULB).",
                     "\nIl diaframma degli obiettivi dei telefoni è fisso: l'esposizione si regola con tempo e ISO. Il tempo massimo è imposto dal produttore; esposizioni più lunghe si ottengono sommando scatti (modo ASTRO, BULB)."));

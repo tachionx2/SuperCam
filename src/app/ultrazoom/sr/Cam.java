@@ -51,7 +51,7 @@ final class Cam {
     }
 
     static final class Info {
-        String id, label; boolean front, manual, raw, manualWb, zoomApi, hasOis, hasNrOff, hasNrMin, hasEdgeOff, hasLsm;
+        String id, label, why = ""; boolean manualDeclared; boolean front, manual, raw, manualWb, zoomApi, hasOis, hasNrOff, hasNrMin, hasEdgeOff, hasLsm;
         CameraCharacteristics ch;
         Range<Long> exp; Range<Integer> iso; Range<Integer> aeComp;
         float minFocus, equiv, zoomMin = 1, zoomMax = 1, aeStep = 0.33f;
@@ -123,6 +123,9 @@ final class Cam {
         return best != null ? best : any;
     }
 
+    /** Settings switch: try manual time and ISO also on cameras that do not offer them. */
+    static boolean forceManual;
+
     void scan() {
         infos.clear();
         try {
@@ -137,7 +140,15 @@ final class Cam {
                     int[] caps = ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
                     i.exp = ch.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
                     i.iso = ch.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
-                    i.manual = has(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) && i.exp != null && i.iso != null;
+                    // Manual shutter time and ISO: declared by the phone (MANUAL_SENSOR), or at least "automatic exposure off" is offered together with the
+                    // two ranges; many phones allow it without declaring the full capability. forceManual (settings) tries it in any case.
+                    i.manualDeclared = has(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR);
+                    boolean aeOff = has(ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES), CameraMetadata.CONTROL_AE_MODE_OFF);
+                    Integer lvl = ch.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+                    i.why = "level " + (lvl == null ? "?" : lvl == 0 ? "LIMITED" : lvl == 1 ? "FULL" : lvl == 2 ? "LEGACY" : lvl == 3 ? "3" : lvl == 4 ? "EXTERNAL" : String.valueOf(lvl)) + (i.manualDeclared ? ", manual declared" : ", manual NOT declared") + (aeOff ? ", AE-off yes" : ", AE-off no") + (i.exp == null ? ", no time range" : "") + (i.iso == null ? ", no ISO range" : "");
+                    if (forceManual && i.exp == null) i.exp = new Range<Long>(100000L, 30000000000L);
+                    if (forceManual && i.iso == null) i.iso = new Range<Integer>(50, 6400);
+                    i.manual = (i.manualDeclared || aeOff || forceManual) && i.exp != null && i.iso != null;
                     i.manualWb = has(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING);
                     Size[] raws = map.getOutputSizes(ImageFormat.RAW_SENSOR);
                     i.raw = has(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) && raws != null && raws.length > 0;
