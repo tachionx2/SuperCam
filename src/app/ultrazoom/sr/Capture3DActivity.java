@@ -84,7 +84,9 @@ public class Capture3DActivity extends Activity implements TextureView.SurfaceTe
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private HandlerThread camT; private Handler camH;
-    private TextureView tv; private Over ov; private Ui.LedButton autoBtn, shotBtn, doneBtn;
+    private TextureView tv; private Over ov; private Ui.LedButton autoBtn, shotBtn, doneBtn, recBtn;
+    private android.media.MediaRecorder rec; private Surface recSurface; private volatile boolean recording; private boolean recBusy; private long recStartNs; private Size vid;
+    private final ArrayList<long[]> logT = new ArrayList<long[]>(); private final ArrayList<float[]> logR = new ArrayList<float[]>();
     private CameraDevice dev; private CameraCaptureSession sess; private ImageReader reader; private Surface pvSurface;
     private String camId; private Size pv, jpg; private int sensorOri = 90; private double focalRel; private boolean opening, awbLock;
     private int scheme; private File dir; private boolean auto = true;
@@ -112,7 +114,8 @@ public class Capture3DActivity extends Activity implements TextureView.SurfaceTe
         shotBtn = btn(Ui.s("SHOOT", "SCATTA"), "◉", new Runnable() { public void run() { shoot(); } });
         doneBtn = btn(Ui.s("DONE", "FINE"), "", new Runnable() { public void run() { finishOk(true); } });
         row.addView(btn("◄", Ui.s("EXIT", "ESCI"), new Runnable() { public void run() { onBackPressed(); } }), new LinearLayout.LayoutParams(0, Ui.dp(56), 0.8f));
-        row.addView(autoBtn, new LinearLayout.LayoutParams(0, Ui.dp(56), 1)); row.addView(shotBtn, new LinearLayout.LayoutParams(0, Ui.dp(56), 1.3f)); row.addView(doneBtn, new LinearLayout.LayoutParams(0, Ui.dp(56), 1.2f));
+        recBtn = btn("VIDEO", "●", new Runnable() { public void run() { toggleRec(); } });
+        row.addView(autoBtn, new LinearLayout.LayoutParams(0, Ui.dp(56), 0.9f)); row.addView(shotBtn, new LinearLayout.LayoutParams(0, Ui.dp(56), 1.2f)); row.addView(recBtn, new LinearLayout.LayoutParams(0, Ui.dp(56), 1f)); row.addView(doneBtn, new LinearLayout.LayoutParams(0, Ui.dp(56), 1.2f));
         root.addView(row, new LinearLayout.LayoutParams(-1, -2));
         setContentView(root); refresh();
     }
@@ -126,6 +129,7 @@ public class Capture3DActivity extends Activity implements TextureView.SurfaceTe
     }
 
     private void refresh() {
+        recBtn.set(recording ? "STOP " + (System.currentTimeMillis() - lastShot) / 1000 + " s" : "●", recording);
         autoBtn.set(scheme == TURNTABLE ? (ivl == 0 ? "OFF" : INTERVALS[ivl] / 1000 + " s") : auto ? "ON" : "OFF", auto); doneBtn.set(files.size() >= 3 ? "► 3D  (" + files.size() + ")" : files.size() + "/3", files.size() >= 3); ov.invalidate();
     }
 
@@ -150,6 +154,8 @@ public class Capture3DActivity extends Activity implements TextureView.SurfaceTe
             for (Size z : map.getOutputSizes(SurfaceTexture.class)) { if (Math.abs(z.getWidth() / (double) z.getHeight() - asp) > 0.02 || z.getWidth() > 1600) continue; if (p == null || z.getWidth() > p.getWidth()) p = z; }
             if (p == null) for (Size z : map.getOutputSizes(SurfaceTexture.class)) { if (z.getWidth() > 1600) continue; if (p == null || z.getWidth() > p.getWidth()) p = z; }
             pv = p;
+            Size vb = null; for (Size z : map.getOutputSizes(android.media.MediaRecorder.class)) { if (z.getWidth() == 1920 && z.getHeight() == 1080) { vb = z; break; } if (z.getWidth() <= 1920 && z.getHeight() <= 1440 && (vb == null || (long) z.getWidth() * z.getHeight() > (long) vb.getWidth() * vb.getHeight())) vb = z; }
+            vid = vb;
             // focal length as a fraction of the longer side of the picture, from the lens and sensor data
             float[] fl = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS); SizeF ps = ch.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
             Size pa = ch.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE); android.graphics.Rect aa = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
@@ -199,6 +205,7 @@ public class Capture3DActivity extends Activity implements TextureView.SurfaceTe
     }
 
     private void closeCam() {
+        if (rec != null) { recording = false; try { rec.stop(); } catch (Throwable t) { /* too short */ } try { rec.release(); } catch (Throwable t) { /* released */ } rec = null; recSurface = null; recBusy = false; }
         try { if (sess != null) sess.close(); } catch (Throwable t) { /* closing */ } sess = null;
         try { if (dev != null) dev.close(); } catch (Throwable t) { /* closing */ } dev = null;
         try { if (reader != null) reader.close(); } catch (Throwable t) { /* closing */ } reader = null; opening = false; pending = false;
@@ -208,7 +215,7 @@ public class Capture3DActivity extends Activity implements TextureView.SurfaceTe
 
     /** Take one picture now (called by the user or by the automatic trigger). */
     private void shoot() {
-        if (pending || sess == null || dev == null) return;
+        if (pending || sess == null || dev == null || recording || recBusy) return;
         pending = true; pendingR = curR == null ? null : curR.clone();
         lastShot = System.currentTimeMillis(); lastDir = pendingR == null ? null : new float[]{-pendingR[2], -pendingR[5], -pendingR[8]};
         if (Float.isNaN(az0) && pendingR != null) az0 = az;
@@ -223,6 +230,63 @@ public class Capture3DActivity extends Activity implements TextureView.SurfaceTe
                 if (!awbLock) { awbLock = true; repeat(); }
             } catch (Throwable t) { pending = false; fail(String.valueOf(t.getMessage())); }
         } });
+    }
+
+    // ------------------------------------------------------------------ video with the rotation-sensor log
+    /** Start or stop a video of the subject. The phone orientation is logged 50 times a second against the time of the video. */
+    private void toggleRec() {
+        if (recBusy || dev == null || sess == null || camH == null) return;
+        if (!recording) {
+            if (!files.isEmpty()) { warn = Ui.s("This session already has pictures: start a new one for a video", "Questa ripresa ha già delle foto: iniziane una nuova per il video"); ov.invalidate(); return; }
+            if (vid == null) { warn = Ui.s("Video not available on this camera", "Video non disponibile su questa fotocamera"); ov.invalidate(); return; }
+            recBusy = true; warn = "";
+            camH.post(new Runnable() { public void run() {
+                try {
+                    dir.mkdirs(); rec = new android.media.MediaRecorder(); rec.setVideoSource(android.media.MediaRecorder.VideoSource.SURFACE); rec.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4);
+                    rec.setOutputFile(new File(dir, "video.mp4").getPath()); rec.setVideoEncodingBitRate(24000000); rec.setVideoFrameRate(30); rec.setVideoSize(vid.getWidth(), vid.getHeight()); rec.setVideoEncoder(android.media.MediaRecorder.VideoEncoder.H264);
+                    rec.setOrientationHint(0); rec.prepare(); recSurface = rec.getSurface();   // frames stored as the sensor sees them, like the pictures
+                    try { sess.close(); } catch (Throwable t) { /* replaced below */ } sess = null;
+                    dev.createCaptureSession(Arrays.asList(pvSurface, recSurface), new CameraCaptureSession.StateCallback() {
+                        public void onConfigured(CameraCaptureSession s) {
+                            try {
+                                sess = s; CaptureRequest.Builder b = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD); b.addTarget(pvSurface); b.addTarget(recSurface);
+                                b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO); b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO); b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+                                b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);   // stabilisation bends the frames: bad for measuring
+                                s.setRepeatingRequest(b.build(), null, camH); rec.start(); recStartNs = android.os.SystemClock.elapsedRealtimeNanos();
+                                synchronized (logT) { logT.clear(); logR.clear(); } recording = true;
+                                ui.post(new Runnable() { public void run() { recBusy = false; lastShot = System.currentTimeMillis(); refresh(); } });
+                            } catch (Throwable t) { recFail(t); }
+                        }
+                        public void onConfigureFailed(CameraCaptureSession s) { recFail(new RuntimeException("session")); }
+                    }, camH);
+                } catch (Throwable t) { recFail(t); }
+            } });
+        } else {
+            if (System.currentTimeMillis() - lastShot < 3000) { warn = Ui.s("Record at least 3 seconds", "Registra almeno 3 secondi"); ov.invalidate(); return; }
+            recBusy = true; recording = false;
+            camH.post(new Runnable() { public void run() {
+                boolean ok = true;
+                try { if (sess != null) sess.stopRepeating(); } catch (Throwable t) { /* stopping */ }
+                try { rec.stop(); } catch (Throwable t) { ok = false; }
+                try { rec.release(); } catch (Throwable t) { /* released */ } rec = null; recSurface = null;
+                if (ok) try {   // the sensor log, in milliseconds from the start of the video
+                    PrintWriter w = new PrintWriter(new File(dir, "video.gyro"), "UTF-8");
+                    synchronized (logT) { for (int i = 0; i < logT.size(); i++) { StringBuilder s = new StringBuilder().append(logT.get(i)[0]); float[] R = logR.get(i); for (int k = 0; k < 9; k++) s.append(' ').append(String.format(Locale.US, "%.6f", R[k])); w.println(s); } }
+                    w.close();
+                } catch (Throwable t) { /* the video alone is still usable */ }
+                final boolean fok = ok;
+                ui.post(new Runnable() { public void run() {
+                    recBusy = false;
+                    if (!fok) { new File(dir, "video.mp4").delete(); warn = Ui.s("Video not saved", "Video non salvato"); startSession(); refresh(); return; }
+                    writeMeta(); Intent i = new Intent(); i.putExtra("dir", dir.getPath()); i.putExtra("build", true); setResult(RESULT_OK, i); finish();
+                } });
+            } });
+        }
+    }
+
+    private void recFail(final Throwable t) {
+        try { if (rec != null) rec.release(); } catch (Throwable e) { /* released */ } rec = null; recSurface = null; recording = false;
+        ui.post(new Runnable() { public void run() { recBusy = false; warn = Ui.s("Video not started: ", "Video non avviato: ") + t.getMessage(); refresh(); if (camH != null) camH.post(new Runnable() { public void run() { startSession(); } }); } });
     }
 
     private void saveImage(ImageReader r) {
@@ -302,6 +366,7 @@ public class Capture3DActivity extends Activity implements TextureView.SurfaceTe
             if (speed > 7) steadySince = now;
         } else if (prevR == null) { prevR = r; prevT = now; steadySince = now; }
         curR = r; float[] lk = Pano.look(r); az = lk[0]; el = lk[1];
+        if (recording) { synchronized (logT) { logT.add(new long[]{(android.os.SystemClock.elapsedRealtimeNanos() - recStartNs) / 1000000L}); logR.add(r); } if (now - lastThumb > 500) { lastThumb = now; refresh(); } return; }
         if (lastDir != null) turned = (float) Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, -r[2] * lastDir[0] - r[5] * lastDir[1] - r[8] * lastDir[2]))));
         if (!fixed() && now - lastThumb > 280 && !files.isEmpty() && !pending) { lastThumb = now; curThumb = thumb(); shift = app.ultrazoom.sr.d3.Guide.shiftOf(refThumb, curThumb, TW, TH); }
         if (!fixed() && auto && !files.isEmpty() && !pending && sess != null && now - lastShot > 650 && now - steadySince > 220 && progress() >= 1) shoot();
@@ -339,6 +404,7 @@ public class Capture3DActivity extends Activity implements TextureView.SurfaceTe
     }
 
     @Override public void onBackPressed() {
+        if (recording || recBusy) { warn = Ui.s("Press STOP to end the video first", "Premi prima STOP per chiudere il video"); ov.invalidate(); return; }
         if (files.isEmpty()) { Store.deleteDir(dir); super.onBackPressed(); return; }
         new Ui.Dlg(this).setTitle(files.size() + Ui.s(" pictures taken", " foto scattate"))
                 .setItems(new String[]{Ui.s("Keep them and go back (3D later)", "Tienile ed esci (3D più tardi)"), Ui.s("Delete them and go back", "Eliminale ed esci"), Ui.s("Continue shooting", "Continua a scattare")}, new DialogInterface.OnClickListener() {
@@ -348,6 +414,7 @@ public class Capture3DActivity extends Activity implements TextureView.SurfaceTe
 
     private String hint() {
         int n = files.size();
+        if (recording) return speed > 25 ? Ui.s("VIDEO: too fast, move slowly", "VIDEO: troppo veloce, muoviti piano") : Ui.s("VIDEO: move slowly around the subject, then STOP", "VIDEO: muoviti lentamente attorno al soggetto, poi STOP");
         if (n == 0) return Ui.s("Frame the subject and press SHOOT to start", "Inquadra il soggetto e premi SCATTA per iniziare");
         if (scheme == MANUAL && !auto) return Ui.s("Press SHOOT when you want. Change the view a little each time (about 10 degrees)", "Premi SCATTA quando vuoi. Cambia di poco la vista ogni volta (circa 10 gradi)");
         if (fixed() && speed > 4 && speed < 90) return Ui.s("The phone is moving: it must stand still", "Il telefono si muove: deve restare fermo");
@@ -371,6 +438,7 @@ public class Capture3DActivity extends Activity implements TextureView.SurfaceTe
             int w = getWidth(), h = getHeight(); long now = System.currentTimeMillis();
             if (now < flashUntil) { c.drawColor(0x90FFFFFF); postInvalidateDelayed(100); }
             p.setTypeface(Ui.MONO); p.setStyle(Paint.Style.FILL);
+            if (recording && vid != null && pv != null) { float keep = (pv.getWidth() * (float) vid.getHeight()) / (pv.getHeight() * (float) vid.getWidth()), band = w * Math.max(0, 1 - keep) / 2; p.setColor(0x90000000); c.drawRect(0, 0, band, h, p); c.drawRect(w - band, 0, w, h, p); p.setColor(0xFFFF3020); c.drawCircle(w - Ui.dp(18), Ui.dp(66), Ui.dp(7), p); }   // what the video does not record, and the red dot
             // centre mark
             p.setColor(0xB0FFFFFF); p.setStrokeWidth(Ui.dp(1)); c.drawLine(w / 2f - Ui.dp(14), h / 2f, w / 2f + Ui.dp(14), h / 2f, p); c.drawLine(w / 2f, h / 2f - Ui.dp(14), w / 2f, h / 2f + Ui.dp(14), p);
             // title and hint

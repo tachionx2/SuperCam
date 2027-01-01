@@ -128,7 +128,7 @@ public class Scan3DActivity extends Activity {
 
     @Override protected void onActivityResult(int rc, int res, Intent data) {
         if (res != RESULT_OK || data == null) return;
-        if (rc == RC_CAPTURE) { String d = data.getStringExtra("dir"); if (d != null && loadSession(new File(d)) && data.getBooleanExtra("build", false)) start(); return; }
+        if (rc == RC_CAPTURE) { String d = data.getStringExtra("dir"); if (d == null) return; File sd = new File(d); if (isVideoSession(sd)) { extractSession(sd, data.getBooleanExtra("build", false)); return; } if (loadSession(sd) && data.getBooleanExtra("build", false)) start(); return; }
         if (rc == RC_PHOTOS) {
             gyro = null; photos.clear(); frames.clear(); ClipData cd = data.getClipData();
             if (cd != null) for (int i = 0; i < cd.getItemCount(); i++) { Uri u = cd.getItemAt(i).getUri(); if (u != null) photos.add(u); }
@@ -160,13 +160,58 @@ public class Scan3DActivity extends Activity {
         if (ds != null) { java.util.Arrays.sort(ds); for (int i = ds.length - 1; i >= 0; i--) if (ds[i].isDirectory() && new File(ds[i], "meta.txt").exists()) list.add(ds[i]); }
         if (list.isEmpty()) { say(Ui.s("No stored session yet: use NEW CAPTURE", "Nessuna ripresa conservata: usa NUOVA RIPRESA")); return; }
         String[] names = new String[list.size()];
-        for (int i = 0; i < names.length; i++) { String[] fl = list.get(i).list(); int n = 0; if (fl != null) for (String f : fl) if (f.endsWith(".jpg")) n++; names[i] = list.get(i).getName().replace('_', ' ') + "  -  " + n + Ui.s(" pictures", " foto"); }
+        for (int i = 0; i < names.length; i++) { String[] fl = list.get(i).list(); int n = 0; if (fl != null) for (String f : fl) if (f.endsWith(".jpg")) n++; names[i] = list.get(i).getName().replace('_', ' ') + "\n" + (n == 0 && isVideoSession(list.get(i)) ? Ui.s("video, frames not taken out yet", "video, fotogrammi non ancora estratti") : n + Ui.s(" pictures", " foto")); }
         new Ui.Dlg(this).setTitle(Ui.s("Stored sessions", "Riprese conservate")).setItems(names, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
             final File dir = list.get(w);
             new Ui.Dlg(Scan3DActivity.this).setTitle(dir.getName().replace('_', ' ')).setItems(new String[]{Ui.s("Open", "Apri"), Ui.s("Delete", "Elimina")}, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d2, int k) {
-                if (k == 0) { if (loadSession(dir)) say(frames.size() + Ui.s(" pictures ready. Press START.", " foto pronte. Premi AVVIA.")); } else { Store.deleteDir(dir); say(Ui.s("Deleted", "Eliminata")); }
+                if (k == 0 && isVideoSession(dir)) extractSession(dir, false); else if (k == 0) { if (loadSession(dir)) say(frames.size() + Ui.s(" pictures ready. Press START.", " foto pronte. Premi AVVIA.")); } else { Store.deleteDir(dir); say(Ui.s("Deleted", "Eliminata")); }
             } }).show();
         } }).show();
+    }
+
+    /** A guided session that holds a recorded video whose frames have not been taken out yet. */
+    private static boolean isVideoSession(File dir) { if (!new File(dir, "video.mp4").exists()) return false; String[] fl = dir.list(); if (fl != null) for (String f : fl) if (f.startsWith("img_")) return false; return true; }
+
+    /**
+     * Take the frames for the scan out of the video of a guided session. With the sensor log recorded with it, the frames are chosen where the view
+     * has really changed and the phone was turning slowest, and each gets the phone orientation of its instant; without the log, evenly spaced.
+     * The frames are stored in the session as pictures, so this is done once.
+     */
+    private void extractSession(final File dir, final boolean build) {
+        working = true; cancel = false; stage = Ui.s("Reading the video", "Lettura del video"); frac = 0; detail = ""; refresh(); keepOn(true);
+        new Thread(new Runnable() { public void run() {
+            String err = null; int made = 0; boolean sensor = false; MediaMetadataRetriever mr = new MediaMetadataRetriever();
+            try {
+                ArrayList<String> head = new ArrayList<String>(); java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(new File(dir, "meta.txt"))); String ln; while ((ln = br.readLine()) != null) if (!ln.startsWith("img_")) head.add(ln); br.close();
+                long[] gt = null; float[][] gr = null; File gf = new File(dir, "video.gyro");
+                if (gf.exists()) { ArrayList<long[]> ts = new ArrayList<long[]>(); ArrayList<float[]> rs = new ArrayList<float[]>(); br = new java.io.BufferedReader(new java.io.FileReader(gf));
+                    while ((ln = br.readLine()) != null) { String[] p = ln.trim().split(" "); if (p.length < 10) continue; float[] r = new float[9]; for (int k = 0; k < 9; k++) r[k] = Float.parseFloat(p[1 + k]); ts.add(new long[]{Long.parseLong(p[0])}); rs.add(r); } br.close();
+                    gt = new long[ts.size()]; gr = new float[ts.size()][]; for (int i = 0; i < gt.length; i++) { gt[i] = ts.get(i)[0]; gr[i] = rs.get(i); } }
+                mr.setDataSource(new File(dir, "video.mp4").getPath()); long durMs = Long.parseLong(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
+                long[] times = gt == null ? null : app.ultrazoom.sr.d3.Guide.selectFrames(gt, gr, durMs, 60); sensor = times != null;
+                if (times == null) { int slots = durMs < 4000 ? 16 : durMs < 10000 ? 28 : 40; times = new long[slots]; for (int k = 0; k < slots; k++) times[k] = durMs * (2 * k + 1) / (2 * slots); }
+                ArrayList<String> lines = new ArrayList<String>();
+                for (int k = 0; k < times.length && !cancel; k++) {
+                    Bitmap best = null; double bs = -1; long bt = times[k];
+                    for (int c = 0; c < (sensor ? 1 : 2); c++) { long tt = times[k] + c * 120; Bitmap bm = mr.getScaledFrameAtTime(tt * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, 2000, 2000); if (bm == null) continue; double s = sensor ? 1 : sharp(bm); if (s > bs) { if (best != null) best.recycle(); best = bm; bs = s; bt = tt; } else bm.recycle(); }
+                    if (best != null) { String fn = String.format(Locale.US, "img_%03d.jpg", made); FileOutputStream os = new FileOutputStream(new File(dir, fn)); best.compress(Bitmap.CompressFormat.JPEG, 93, os); os.close(); best.recycle(); made++;
+                        StringBuilder s = new StringBuilder(fn); if (gt != null && gt.length > 0) { float[] r = gr[app.ultrazoom.sr.d3.Guide.nearest(gt, bt)]; for (int q = 0; q < 9; q++) s.append(' ').append(String.format(Locale.US, "%.6f", r[q])); } lines.add(s.toString()); }
+                    final float fr = (k + 1) / (float) times.length; final int n = made; ui.post(new Runnable() { public void run() { frac = fr; detail = n + ""; view.invalidate(); } });
+                }
+                if (cancel) { String[] fl = dir.list(); if (fl != null) for (String f : fl) if (f.startsWith("img_")) new File(dir, f).delete(); }
+                else { java.io.PrintWriter w = new java.io.PrintWriter(new File(dir, "meta.txt"), "UTF-8"); for (String h : head) w.println(h); for (String l : lines) w.println(l); w.close(); }
+            } catch (Throwable t) { err = String.valueOf(t.getMessage()); }
+            try { mr.release(); } catch (Throwable t) { /* released */ }
+            final String e = err; final int n = made; final boolean sens = sensor;
+            ui.post(new Runnable() { public void run() {
+                working = false; keepOn(false); stage = "";
+                if (cancel) { say(Ui.s("Stopped", "Interrotto")); return; }
+                if (e != null || n < 3) { say(Ui.s("Video not usable: ", "Video non utilizzabile: ") + (e != null ? e : Ui.s("too short", "troppo corto"))); return; }
+                if (!loadSession(dir)) return;
+                say(n + Ui.s(" frames chosen", " fotogrammi scelti") + (sens ? Ui.s(" with the rotation sensor", " con il sensore di rotazione") : Ui.s(" at even intervals", " a intervalli regolari")) + (build ? "" : Ui.s(". Press START.", ". Premi AVVIA.")));
+                if (build) start();
+            } });
+        } }).start();
     }
 
     /** Device axes -> camera axes of the stored picture (x right, y down, z forward), for the usual sensor mountings. */
@@ -502,7 +547,7 @@ public class Scan3DActivity extends Activity {
               + "4. For the top and the underside, do a second round from higher up.\n"
               + "A VIDEO works too: move slowly around the subject for 20-40 seconds; the sharpest frames are taken automatically. Pictures give a better result than video.\n\n"
               + "WHAT DOES NOT WORK\nGlass, mirrors, shiny metal, water, and plain surfaces without any detail (a white wall): there is nothing to recognise from one picture to the next. Moving things disappear or leave holes.\n\n"
-              + "BUTTONS\nNEW CAPTURE: choose the kind of subject (360 turn, 720 spiral, 180 arc for a face, facade, room, free). The pictures are taken by themselves when the view has changed enough and the phone is still; a diagram shows what is covered. DONE builds the model at once. The pictures stay in the app (OPEN > sessions).\nOPEN: stored sessions, or photos / a video from the gallery (keep a finger on the first picture, then tap the others).\nREFINE: number of polygons, smoothing, closing holes, and TEXTURE (colour taken from the pictures at full sharpness; do it last).\n"
+              + "VIDEO IN THE GUIDED CAPTURE: the VIDEO button records while you move slowly around the subject; the phone's rotation sensor is logged with it. At STOP the frames are chosen by the sensor (where the view has changed, in the calmest instants) and the model is built.\n\nBUTTONS\nNEW CAPTURE: choose the kind of subject (360 turn, 720 spiral, 180 arc for a face, facade, room, free). The pictures are taken by themselves when the view has changed enough and the phone is still; a diagram shows what is covered. DONE builds the model at once. The pictures stay in the app (OPEN > sessions).\nOPEN: stored sessions, or photos / a video from the gallery (keep a finger on the first picture, then tap the others).\nREFINE: number of polygons, smoothing, closing holes, and TEXTURE (colour taken from the pictures at full sharpness; do it last).\n"
               + "QUALITY: FAST for a first look, NORMAL, HIGH for the final model (slower, more memory).\n"
               + "SUBJECT: OBJECT keeps only what the pictures look at and drops the surroundings; SCENE keeps everything (rooms, facades, landscapes); TURNING is for a phone that stood still while the object was turned, by hand or on a turntable (also for photos or a video from the gallery shot that way): whatever does not move between the pictures is treated as background and left out.\n"
               + "START: computes the model. It can take from under a minute to many minutes; the screen stays on.\n"
@@ -517,7 +562,7 @@ public class Scan3DActivity extends Activity {
               + "4. Per la parte alta e quella bassa fai un secondo giro da più in alto.\n"
               + "Va bene anche un VIDEO: muoviti lentamente attorno al soggetto per 20-40 secondi; i fotogrammi più nitidi vengono scelti da soli. Le foto danno un risultato migliore del video.\n\n"
               + "COSA NON FUNZIONA\nVetro, specchi, metallo lucido, acqua e superfici uniformi senza dettagli (un muro bianco): non c'è nulla da riconoscere da una foto all'altra. Le cose che si muovono spariscono o lasciano buchi.\n\n"
-              + "PULSANTI\nNUOVA RIPRESA: scegli il tipo di soggetto (giro 360, spirale 720, arco 180 per un volto, facciata, stanza, libera). Le foto si scattano da sole quando l'inquadratura è cambiata abbastanza e il telefono è fermo; uno schema mostra cosa è già coperto. FINE crea subito il modello. Le foto restano nell'app (APRI > riprese).\nAPRI: riprese conservate, oppure foto / un video dalla galleria (tieni premuta la prima foto, poi tocca le altre).\nRIFINISCI: numero di poligoni, lisciatura, chiusura dei buchi e TEXTURE (colore preso dalle foto a piena nitidezza; da fare per ultima).\n"
+              + "VIDEO NELLA RIPRESA GUIDATA: il pulsante VIDEO registra mentre ti muovi lentamente attorno al soggetto; insieme viene registrato il sensore di rotazione del telefono. Allo STOP i fotogrammi sono scelti col sensore (dove la vista è cambiata, negli istanti più fermi) e il modello viene creato.\n\nPULSANTI\nNUOVA RIPRESA: scegli il tipo di soggetto (giro 360, spirale 720, arco 180 per un volto, facciata, stanza, libera). Le foto si scattano da sole quando l'inquadratura è cambiata abbastanza e il telefono è fermo; uno schema mostra cosa è già coperto. FINE crea subito il modello. Le foto restano nell'app (APRI > riprese).\nAPRI: riprese conservate, oppure foto / un video dalla galleria (tieni premuta la prima foto, poi tocca le altre).\nRIFINISCI: numero di poligoni, lisciatura, chiusura dei buchi e TEXTURE (colore preso dalle foto a piena nitidezza; da fare per ultima).\n"
               + "QUALITÀ: RAPIDA per una prima occhiata, NORMALE, ALTA per il modello finale (più lenta, più memoria).\n"
               + "SOGGETTO: OGGETTO tiene solo ciò che le foto inquadrano ed elimina il contorno; SCENA tiene tutto (stanze, facciate, paesaggi); CHE RUOTA è per il telefono rimasto fermo mentre l'oggetto veniva ruotato, a mano o su una piattaforma (anche per foto o video dalla galleria fatti così): tutto ciò che non si muove tra una foto e l'altra è considerato sfondo ed escluso.\n"
               + "AVVIA: calcola il modello. Può servire da meno di un minuto a molti minuti; lo schermo resta acceso.\n"
