@@ -143,15 +143,15 @@ public class Scan3DActivity extends Activity {
     private void capture() {
         if (working) return;
         final String[] items = new String[SCHEMES.length]; for (int i = 0; i < items.length; i++) items[i] = Capture3DActivity.name(SCHEMES[i]) + "\n" + Capture3DActivity.describe(SCHEMES[i]);
-        new AlertDialog.Builder(this).setTitle(Ui.s("What are you scanning?", "Cosa vuoi riprendere?")).setItems(items, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+        new Ui.Dlg(this).setTitle(Ui.s("What are you scanning?", "Cosa vuoi riprendere?")).setItems(items, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
             try { Intent i = new Intent(Scan3DActivity.this, Capture3DActivity.class); i.putExtra("scheme", SCHEMES[w]); startActivityForResult(i, RC_CAPTURE); } catch (Throwable t) { say(String.valueOf(t.getMessage())); }
         } }).show();
     }
-    private static final int[] SCHEMES = {Capture3DActivity.ORBIT, Capture3DActivity.SPIRAL, Capture3DActivity.ARC, Capture3DActivity.TURNHAND, Capture3DActivity.TURNTABLE, Capture3DActivity.FACADE, Capture3DActivity.ROOM, Capture3DActivity.FREE};
+    private static final int[] SCHEMES = {Capture3DActivity.MANUAL, Capture3DActivity.ORBIT, Capture3DActivity.SPIRAL, Capture3DActivity.ARC, Capture3DActivity.TURNHAND, Capture3DActivity.TURNTABLE, Capture3DActivity.FACADE, Capture3DActivity.ROOM, Capture3DActivity.FREE};
 
     private void openDialog() {
         if (working) return;
-        new AlertDialog.Builder(this).setTitle(Ui.s("Open", "Apri")).setItems(new String[]{Ui.s("Sessions shot with the guide (stored in the app)", "Riprese fatte con la guida (conservate nell'app)"), Ui.s("Photos from the gallery", "Foto dalla galleria"), Ui.s("A video from the gallery", "Un video dalla galleria")},
+        new Ui.Dlg(this).setTitle(Ui.s("Open", "Apri")).setItems(new String[]{Ui.s("Sessions shot with the guide (stored in the app)", "Riprese fatte con la guida (conservate nell'app)"), Ui.s("Photos from the gallery", "Foto dalla galleria"), Ui.s("A video from the gallery", "Un video dalla galleria")},
                 new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { if (w == 0) sessions(); else pick(w == 1 ? RC_PHOTOS : RC_VIDEO); } }).show();
     }
 
@@ -161,9 +161,9 @@ public class Scan3DActivity extends Activity {
         if (list.isEmpty()) { say(Ui.s("No stored session yet: use NEW CAPTURE", "Nessuna ripresa conservata: usa NUOVA RIPRESA")); return; }
         String[] names = new String[list.size()];
         for (int i = 0; i < names.length; i++) { String[] fl = list.get(i).list(); int n = 0; if (fl != null) for (String f : fl) if (f.endsWith(".jpg")) n++; names[i] = list.get(i).getName().replace('_', ' ') + "  -  " + n + Ui.s(" pictures", " foto"); }
-        new AlertDialog.Builder(this).setTitle(Ui.s("Stored sessions", "Riprese conservate")).setItems(names, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+        new Ui.Dlg(this).setTitle(Ui.s("Stored sessions", "Riprese conservate")).setItems(names, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
             final File dir = list.get(w);
-            new AlertDialog.Builder(Scan3DActivity.this).setTitle(dir.getName().replace('_', ' ')).setItems(new String[]{Ui.s("Open", "Apri"), Ui.s("Delete", "Elimina")}, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d2, int k) {
+            new Ui.Dlg(Scan3DActivity.this).setTitle(dir.getName().replace('_', ' ')).setItems(new String[]{Ui.s("Open", "Apri"), Ui.s("Delete", "Elimina")}, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d2, int k) {
                 if (k == 0) { if (loadSession(dir)) say(frames.size() + Ui.s(" pictures ready. Press START.", " foto pronte. Premi AVVIA.")); } else { Store.deleteDir(dir); say(Ui.s("Deleted", "Eliminata")); }
             } }).show();
         } }).show();
@@ -187,7 +187,11 @@ public class Scan3DActivity extends Activity {
             for (int i = 0; i < gy.length; i++) { double[] g = gs.get(i); if (g == null) continue; double[] s = new double[9]; for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) s[r * 3 + c] = g[r * 3] * C[c] + g[r * 3 + 1] * C[3 + c] + g[r * 3 + 2] * C[6 + c]; gy[i] = s; }
             photos.clear(); frames.clear(); frames.addAll(fs); gyro = gy; focalHint = focal > 0.3 && focal < 3 ? focal : 0; dropModel(); int o = ((ori % 360) + 360) % 360; turn = o == 90 ? 1 : o == 180 ? 2 : o == 270 ? 3 : 0;   // used only if the rotation sensor cannot stand the model up
             fixedCam = dir.getName().endsWith("TURNHAND") || dir.getName().endsWith("TURNTABLE"); if (fixedCam) { object = true; gyro = null; }
-            else if (dir.getName().endsWith("FACADE") || dir.getName().endsWith("ROOM")) object = false; else if (!dir.getName().endsWith("FREE")) object = true;   // the scheme says what kind of subject it is
+            else if (dir.getName().endsWith("FACADE") || dir.getName().endsWith("ROOM")) object = false; else if (!dir.getName().endsWith("FREE") && !dir.getName().endsWith("MANUAL")) object = true;
+            if (dir.getName().endsWith("MANUAL") || dir.getName().endsWith("FREE")) {   // phone never turned between the pictures: it stood still and the object was turned
+                double mx = -1; double[] g0 = null; for (double[] g : gy) { if (g == null) continue; if (g0 == null) { g0 = g; mx = 0; continue; } double tr = 0; for (int k = 0; k < 9; k++) tr += g[k] * g0[k]; mx = Math.max(mx, Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, (tr - 1) / 2))))); }
+                if (mx >= 0 && mx < 4) { fixedCam = true; object = true; gyro = null; }
+            }   // the scheme says what kind of subject it is
             refresh(); return true;
         } catch (Throwable t) { say(Ui.s("Session not readable: ", "Ripresa non leggibile: ") + t.getMessage()); return false; }
     }
@@ -371,7 +375,7 @@ public class Scan3DActivity extends Activity {
     /** Photographs alone give the shape, not the size: one known distance fixes the scale of the whole model. */
     private void calibrate(final double modelDist) {
         final EditText e = new EditText(this); e.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL); e.setHint(Ui.s("centimetres", "centimetri"));
-        new AlertDialog.Builder(this).setTitle(Ui.s("Real distance between the two points (cm)", "Distanza reale tra i due punti (cm)"))
+        new Ui.Dlg(this).setTitle(Ui.s("Real distance between the two points (cm)", "Distanza reale tra i due punti (cm)"))
                 .setMessage(Ui.s("Pictures give the shape but not the size. Enter one distance you know (measured with a ruler): from then on every measure and every exported file is in real units.", "Le foto danno la forma ma non la grandezza. Inserisci una distanza che conosci (misurata col metro): da quel momento ogni misura e ogni file esportato è in unità reali."))
                 .setView(e).setNegativeButton(Ui.s("Cancel", "Annulla"), null)
                 .setPositiveButton("OK", new DialogInterface.OnClickListener() { public void onClick(DialogInterface di, int w) {
@@ -389,7 +393,7 @@ public class Scan3DActivity extends Activity {
         String[] items = {Ui.s("Polygons: ", "Poligoni: ") + (polyTarget == 0 ? Ui.s("all", "tutti") : String.valueOf(polyTarget)), Ui.s("Smoothing: ", "Lisciatura: ") + new String[]{Ui.s("none", "nessuna"), Ui.s("light", "leggera"), Ui.s("medium", "media"), Ui.s("strong", "forte")}[Math.min(3, smoothN == 0 ? 0 : smoothN <= 2 ? 1 : smoothN <= 5 ? 2 : 3)],
                 Ui.s("Close holes: ", "Chiudi buchi: ") + (holeRim == 0 ? Ui.s("no", "no") : holeRim <= 20 ? Ui.s("small", "piccoli") : holeRim <= 60 ? Ui.s("medium", "medi") : Ui.s("large", "grandi")),
                 Ui.s("TEXTURE from the pictures (sharp colour; do it last)", "TEXTURE dalle foto (colore nitido; da fare per ultima)"), Ui.s("Back to the original model", "Torna al modello originale")};
-        new AlertDialog.Builder(this).setTitle(Ui.s("Refine the model", "Rifinisci il modello") + "  (" + mesh.nt() + Ui.s(" triangles)", " triangoli)")).setItems(items, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+        new Ui.Dlg(this).setTitle(Ui.s("Refine the model", "Rifinisci il modello") + "  (" + mesh.nt() + Ui.s(" triangles)", " triangoli)")).setItems(items, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
             if (w == 3) { texture(); return; }
             if (!can) { say(Ui.s("Run START again to refine this model", "Rifai AVVIA per rifinire questo modello")); return; }
             if (w == 4) { polyTarget = 0; smoothN = 0; holeRim = 0; rebuild(); return; }
@@ -397,7 +401,7 @@ public class Scan3DActivity extends Activity {
             final String[] opt = w == 0 ? new String[]{Ui.s("All (", "Tutti (") + full + ")", "50 %  (" + full / 2 + ")", "25 %  (" + full / 4 + ")", "10 %  (" + full / 10 + ")", "5 %  (" + full / 20 + ")", Ui.s("A number…", "Un numero…")}
                     : w == 1 ? new String[]{Ui.s("None", "Nessuna"), Ui.s("Light", "Leggera"), Ui.s("Medium", "Media"), Ui.s("Strong", "Forte")} : new String[]{Ui.s("No", "No"), Ui.s("Small", "Piccoli"), Ui.s("Medium", "Medi"), Ui.s("Large", "Grandi")};
             final int what = w;
-            new AlertDialog.Builder(Scan3DActivity.this).setItems(opt, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d2, int k) {
+            new Ui.Dlg(Scan3DActivity.this).setItems(opt, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d2, int k) {
                 if (what == 0) { if (k == 5) { askNumber(full); return; } polyTarget = k == 0 ? 0 : k == 1 ? full / 2 : k == 2 ? full / 4 : k == 3 ? full / 10 : full / 20; }
                 else if (what == 1) smoothN = new int[]{0, 2, 5, 10}[k]; else holeRim = new int[]{0, 20, 60, 200}[k];
                 rebuild();
@@ -407,7 +411,7 @@ public class Scan3DActivity extends Activity {
 
     private void askNumber(final int full) {
         final EditText e = new EditText(this); e.setInputType(InputType.TYPE_CLASS_NUMBER); e.setHint("1000 - " + full);
-        new AlertDialog.Builder(this).setTitle(Ui.s("Number of triangles", "Numero di triangoli")).setView(e).setNegativeButton(Ui.s("Cancel", "Annulla"), null).setPositiveButton("OK", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+        new Ui.Dlg(this).setTitle(Ui.s("Number of triangles", "Numero di triangoli")).setView(e).setNegativeButton(Ui.s("Cancel", "Annulla"), null).setPositiveButton("OK", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
             int n; try { n = Integer.parseInt(e.getText().toString().trim()); } catch (Throwable t) { n = 0; } if (n < 500) { say(Ui.s("Value not valid", "Valore non valido")); return; } polyTarget = n >= full ? 0 : n; rebuild();
         } }).show();
     }
@@ -455,7 +459,7 @@ public class Scan3DActivity extends Activity {
                 (mesh.uv != null ? Ui.s("OBJ - with texture (3 files: obj, mtl, jpg)", "OBJ - con texture (3 file: obj, mtl, jpg)") : Ui.s("OBJ - colour per vertex", "OBJ - colore per vertice")),
                 Ui.s("STL - shape only, for 3D printing (millimetres)", "STL - solo forma, per stampa 3D (millimetri)"),
                 Ui.s("All four", "Tutti e quattro")};
-        new AlertDialog.Builder(this).setTitle(Ui.s("Export the model", "Esporta il modello") + (unit > 0 ? Ui.s(" (real size)", " (misure reali)") : Ui.s(" (size not set: use MEASURE)", " (scala non impostata: usa MISURA)")))
+        new Ui.Dlg(this).setTitle(Ui.s("Export the model", "Esporta il modello") + (unit > 0 ? Ui.s(" (real size)", " (misure reali)") : Ui.s(" (size not set: use MEASURE)", " (scala non impostata: usa MISURA)")))
                 .setItems(items, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { save(w); } }).show();
     }
 
@@ -523,7 +527,7 @@ public class Scan3DActivity extends Activity {
               + "PRECISIONE\nLa forma è calcolata dalle sole foto; le misure valgono quanto la distanza che inserisci. Più foto, foto più nitide e più sovrapposizione danno un modello più completo e più esatto."));
     }
 
-    private void text(String title, String body) { new AlertDialog.Builder(this).setTitle(title).setMessage(body).setPositiveButton("OK", null).show(); }
+    private void text(String title, String body) { new Ui.Dlg(this).setTitle(title).setMessage(body).setPositiveButton("OK", null).show(); }
 
     private String stageName(String s) {
         if (s.equals("features")) return Ui.s("1/7 Details in the pictures", "1/7 Dettagli nelle foto");

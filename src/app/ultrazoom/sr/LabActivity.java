@@ -478,7 +478,7 @@ public class LabActivity extends Activity {
         final File[] dirs = ds; final String[] names = new String[ds.length + 1];
         for (int i = 0; i < ds.length; i++) names[i] = ds[ds.length - 1 - i].getName();
         names[ds.length] = Ui.s("— delete all sessions —", "— elimina tutte le sessioni —");
-        new AlertDialog.Builder(this).setItems(names, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+        new Ui.Dlg(this).setItems(names, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
             if (w == dirs.length) { for (File f : dirs) Store.deleteDir(f); sessionDir = null; view.msg = Ui.s("Sessions deleted", "Sessioni eliminate"); }
             else { sessionDir = dirs[dirs.length - 1 - w]; video = null; String n = sessionDir.getName(); sMode = n.startsWith("ASTRO") ? Stacker.ASTRO : n.startsWith("LUCKY") ? Stacker.LUCKY : Stacker.SR;
                 view.msg = Ui.s("Session selected: set the options and press STACK", "Sessione selezionata: imposta le opzioni e premi STACK"); tab = P_SKEEP; bindDial(); }

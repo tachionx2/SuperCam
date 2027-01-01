@@ -156,12 +156,12 @@ public class SpectroActivity extends Activity {
 
     private void chooseIndex() {
         final String[] gs = Ui.it ? Spectro.GROUPS_IT : Spectro.GROUPS_EN;
-        new AlertDialog.Builder(this).setTitle(Ui.s("Application", "Applicazione")).setItems(gs, new DialogInterface.OnClickListener() {
+        new Ui.Dlg(this).setTitle(Ui.s("Application", "Applicazione")).setItems(gs, new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface d, int w) {
                 if (w == Spectro.G_CUSTOM) { formulaDialog(); return; }
                 final int g = w; final Spectro.Preset[] ps = Spectro.group(g); String[] names = new String[ps.length];
                 for (int k = 0; k < ps.length; k++) names[k] = (Ui.it ? ps[k].nameIt : ps[k].nameEn) + (ps[k].formula.length() <= 26 && !ps[k].formula.equals(ps[k].nameEn) ? "   =  " + ps[k].formula : "");
-                new AlertDialog.Builder(SpectroActivity.this).setTitle(gs[g]).setItems(names, new DialogInterface.OnClickListener() {
+                new Ui.Dlg(SpectroActivity.this).setTitle(gs[g]).setItems(names, new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d2, int w2) { group = g; item = w2; if (modelOn()) { model = null; modelFile = null; } select(); view.msg = curInfo; refresh(); recompute(false); }
                 }).show();
             }
@@ -171,7 +171,7 @@ public class SpectroActivity extends Activity {
     private void formulaDialog() {
         final EditText e = new EditText(this); e.setSingleLine(false); e.setText(expr != null ? expr.text : custom); e.setSelection(e.getText().length());
         e.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-        new AlertDialog.Builder(this).setTitle("FORMULA").setView(e)
+        new Ui.Dlg(this).setTitle("FORMULA").setView(e)
                 .setMessage(Ui.s("Names: R G B (signal), rn gn bn (share of the sum), AR AG AB (absorbance), L a b C (CIELAB), H S V, Y.\nOperators + - * / ^ ( ).  Functions: log (base 10), ln, sqrt, abs, exp, atan, atan2(y,x), min, max, pow.",
                         "Nomi: R G B (segnale), rn gn bn (quota sulla somma), AR AG AB (assorbanza), L a b C (CIELAB), H S V, Y.\nOperatori + - * / ^ ( ).  Funzioni: log (base 10), ln, sqrt, abs, exp, atan, atan2(y,x), min, max, pow."))
                 .setNegativeButton(Ui.s("Cancel", "Annulla"), null)
@@ -405,7 +405,7 @@ public class SpectroActivity extends Activity {
             items.add(model.imported ? Ui.s("Discard the imported model, build one from the phone samples only", "Scarta il modello importato, creane uno dai soli campioni del telefono") : Ui.s("Rebuild the model now", "Ricalcola ora il modello")); items.add(Ui.s("Delete this project", "Elimina questo progetto"));
             if (!model.imported) items.add(Ui.s("Method: ", "Metodo: ") + methodName(model.train));
         }
-        new AlertDialog.Builder(this).setTitle(Ui.s("Projects and models", "Progetti e modelli")).setItems(items.toArray(new String[0]), new DialogInterface.OnClickListener() {
+        new Ui.Dlg(this).setTitle(Ui.s("Projects and models", "Progetti e modelli")).setItems(items.toArray(new String[0]), new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface d, int w) {
                 if (w == 0) { activate(null, null); return; }
                 if (w <= nModels) { try { activate(Chemo.fromJson(readFile(fl.get(w - 1))), fl.get(w - 1)); } catch (Throwable t) { view.msg = String.valueOf(t.getMessage()); view.invalidate(); } return; }
@@ -416,7 +416,7 @@ public class SpectroActivity extends Activity {
                 else if (a == 3) samplesDialog();
                 else if (a == 6) methodDialog();
                 else if (a == 4) { if (model.imported) { model.imported = false; if (model.kind == Chemo.K_AUTO) model.kind = model.classify ? Chemo.K_CLASS : Chemo.K_QUANT; } refit(); }
-                else if (a == 5) new AlertDialog.Builder(SpectroActivity.this).setMessage(Ui.s("Delete the model \"", "Eliminare il modello \"") + model.name + Ui.s("\" and its samples?", "\" e i suoi campioni?")).setNegativeButton(Ui.s("Cancel", "Annulla"), null)
+                else if (a == 5) new Ui.Dlg(SpectroActivity.this).setMessage(Ui.s("Delete the model \"", "Eliminare il modello \"") + model.name + Ui.s("\" and its samples?", "\" e i suoi campioni?")).setNegativeButton(Ui.s("Cancel", "Annulla"), null)
                         .setPositiveButton(Ui.s("Delete", "Elimina"), new DialogInterface.OnClickListener() { public void onClick(DialogInterface d2, int w2) { if (modelFile != null) modelFile.delete(); activate(null, null); } }).show();
             }
         }).show();
@@ -460,7 +460,7 @@ public class SpectroActivity extends Activity {
                 Ui.s("few samples, simple laws", "pochi campioni, leggi semplici"), Ui.s("correlated variables, classic chemometrics", "variabili correlate, chemometria classica"), Ui.s("robust, irregular laws, 30+ samples", "robusta, leggi irregolari, 30+ campioni"),
                 Ui.s("smooth non-linear laws", "leggi non lineari regolari"), Ui.s("flexible, 40+ samples", "flessibile, 40+ campioni"), Ui.s("tries all five, keeps the most accurate", "li prova tutti e cinque, tiene il pi\u00F9 accurato")};
         for (int k = 0; k < METHODS.length; k++) items[k] = (model.train == METHODS[k] ? "\u25CF " : "\u25CB ") + methodName(METHODS[k]) + "\n      " + hint[k];
-        new AlertDialog.Builder(this).setTitle(Ui.s("How to build the model", "Come costruire il modello")).setItems(items, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { model.train = METHODS[w]; refit(); } }).show();
+        new Ui.Dlg(this).setTitle(Ui.s("How to build the model", "Come costruire il modello")).setItems(items, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { model.train = METHODS[w]; refit(); } }).show();
     }
 
     /** The samples of the active project, newest first; tapping one offers to delete it. */
@@ -470,9 +470,9 @@ public class SpectroActivity extends Activity {
         String[] items = new String[n]; SimpleDateFormat df = new SimpleDateFormat("dd/MM HH:mm", Locale.US);
         for (int k = 0; k < n; k++) { Chemo.Sample q = model.samples.get(n - 1 - k);
             items[k] = (n - k) + ".  " + (q.label.length() > 0 ? q.label : "") + (Double.isNaN(q.value) ? "" : (q.label.length() > 0 ? "  " : "") + num(q.value) + (model.unit.length() > 0 ? " " + model.unit : "")) + (q.name.length() > 0 ? "  (" + q.name + ")" : "") + "   " + df.format(new Date(q.time)); }
-        new AlertDialog.Builder(this).setTitle(model.name + ": " + n + Ui.s(" samples", " campioni")).setItems(items, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+        new Ui.Dlg(this).setTitle(model.name + ": " + n + Ui.s(" samples", " campioni")).setItems(items, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
             final int idx = n - 1 - w;
-            new AlertDialog.Builder(SpectroActivity.this).setMessage(Ui.s("Delete sample ", "Eliminare il campione ") + (idx + 1) + "?").setNegativeButton(Ui.s("Cancel", "Annulla"), null)
+            new Ui.Dlg(SpectroActivity.this).setMessage(Ui.s("Delete sample ", "Eliminare il campione ") + (idx + 1) + "?").setNegativeButton(Ui.s("Cancel", "Annulla"), null)
                     .setPositiveButton(Ui.s("Delete", "Elimina"), new DialogInterface.OnClickListener() { public void onClick(DialogInterface d2, int w2) { if (idx < model.samples.size()) { model.samples.remove(idx); refit(); } } }).show();
         } }).setPositiveButton("OK", null).show();
     }
@@ -482,13 +482,13 @@ public class SpectroActivity extends Activity {
         final float water = prefs.getFloat("rfWater", 0), dist = prefs.getFloat("rfDist", 10f);
         String[] items = {Ui.s("Measure the selected area", "Misura l'area scelta"), Ui.s("Set the selected area as WATER (zero)", "Imposta l'area scelta come ACQUA (zero)") + (water > 0 ? String.format(Locale.US, "   [%.4f]", water) : ""),
                 String.format(Locale.US, Ui.s("Camera distance: %.0f glass radii", "Distanza della fotocamera: %.0f raggi del bicchiere"), dist), Ui.s("Save the pattern to print", "Salva il motivo da stampare"), Ui.s("How it works", "Come funziona")};
-        new AlertDialog.Builder(this).setTitle(Ui.s("Refractive index", "Indice di rifrazione")).setItems(items, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+        new Ui.Dlg(this).setTitle(Ui.s("Refractive index", "Indice di rifrazione")).setItems(items, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
             if (w == 0) refraction(false); else if (w == 1) refraction(true);
             else if (w == 2) { final EditText e = new EditText(SpectroActivity.this); e.setSingleLine(true); e.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL); e.setText(String.valueOf(Math.round(dist)));
-                new AlertDialog.Builder(SpectroActivity.this).setTitle(Ui.s("Distance lens - glass, divided by the glass radius", "Distanza obiettivo - bicchiere, divisa per il raggio del bicchiere")).setView(e).setNegativeButton(Ui.s("Cancel", "Annulla"), null)
+                new Ui.Dlg(SpectroActivity.this).setTitle(Ui.s("Distance lens - glass, divided by the glass radius", "Distanza obiettivo - bicchiere, divisa per il raggio del bicchiere")).setView(e).setNegativeButton(Ui.s("Cancel", "Annulla"), null)
                         .setPositiveButton("OK", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d2, int w2) { try { float v = Float.parseFloat(e.getText().toString().replace(',', '.')); if (v >= 2 && v <= 200) prefs.edit().putFloat("rfDist", v).apply(); } catch (Throwable t) { /* keep */ } } }).show(); }
             else if (w == 3) { try { int pw2 = 2400, ph2 = 1600; Bitmap b = Bitmap.createBitmap(Refract.pattern(pw2, ph2), pw2, ph2, Bitmap.Config.ARGB_8888); Store.saveBitmap(SpectroActivity.this, b, "UZ_PATTERN_REFRACTION", 100); b.recycle(); view.msg = Ui.s("Saved in Pictures/UltraZoom: print it (any size) or show it on another screen", "Salvato in Pictures/UltraZoom: stampalo (a qualsiasi misura) o mostralo su un altro schermo"); } catch (Throwable t) { view.msg = String.valueOf(t); } view.invalidate(); }
-            else new AlertDialog.Builder(SpectroActivity.this).setTitle(Ui.s("Refractive index", "Indice di rifrazione")).setMessage(Ui.s(
+            else new Ui.Dlg(SpectroActivity.this).setTitle(Ui.s("Refractive index", "Indice di rifrazione")).setMessage(Ui.s(
                     "A round glass full of liquid is a lens, but only sideways: it stretches what is behind it horizontally by about n/(2-n) and not vertically. The pattern is a lattice of dots: the app measures the horizontal and the vertical spacing of the dots seen through the liquid and takes their ratio, which depends only on the refractive index n.\n\n1. Print the pattern and fix it against the back of a straight, round, thin-walled glass, dots upright.\n2. Phone on a stand, level with the glass, 20-40 cm away, glass centred. Fill with WATER, take a picture, open it here, choose a small AREA in the middle of the glass (central third, 6 or more dots across) on one band of dots, then 'Set as WATER'.\n3. Without moving anything, replace the water with the liquid up to the same level, take a picture, tap the same area, 'Measure'.\n\nThe alcohol figure is valid only for water + alcohol with nothing else (spirits such as vodka or gin, 20 \u00B0C, up to about 65 % vol). Sugar raises the index much more than alcohol: beer, wine, liqueurs and soft drinks cannot be read this way. Expect a few % vol of uncertainty.",
                     "Un bicchiere rotondo pieno di liquido \u00E8 una lente, ma solo in orizzontale: allarga ci\u00F2 che sta dietro di circa n/(2-n) in larghezza e per niente in altezza. Il motivo \u00E8 un reticolo di punti: l'app misura il passo orizzontale e quello verticale dei punti visti attraverso il liquido e ne fa il rapporto, che dipende solo dall'indice di rifrazione n.\n\n1. Stampa il motivo e fissalo contro il retro di un bicchiere diritto, rotondo, a parete sottile, con i punti diritti.\n2. Telefono su un supporto, all'altezza del bicchiere, a 20-40 cm, bicchiere al centro. Riempi d'ACQUA, scatta, apri qui la foto, scegli un'AREA piccola al centro del bicchiere (terzo centrale, 6 o pi\u00F9 punti in larghezza) su una sola fascia di punti, poi 'Imposta come ACQUA'.\n3. Senza muovere nulla, sostituisci l'acqua con il liquido fino allo stesso livello, scatta, tocca la stessa area, 'Misura'.\n\nIl valore di alcol vale solo per acqua + alcol senza altro (distillati come vodka o gin, 20 \u00B0C, fino a circa 65 % vol). Lo zucchero alza l'indice molto pi\u00F9 dell'alcol: birra, vino, liquori e bibite non si possono leggere cos\u00EC. Aspettati qualche % vol di incertezza.")).setPositiveButton("OK", null).show();
         } }).show();
@@ -527,7 +527,7 @@ public class SpectroActivity extends Activity {
             try { saveModel(); } catch (Throwable t) { view.msg = String.valueOf(t); }
             activate(m, modelFile);
         } };
-        new AlertDialog.Builder(this).setTitle(Ui.s("New model", "Nuovo modello")).setView(l)
+        new Ui.Dlg(this).setTitle(Ui.s("New model", "Nuovo modello")).setView(l)
                 .setMessage(Ui.s("What should it tell you? A QUANTITY (a number, e.g. a concentration) or a CLASS (a type, e.g. real / adulterated). Then measure known samples and add them with SAMPLE.", "Che cosa deve dirti? Una QUANTIT\u00C0 (un numero, es. una concentrazione) o una CLASSE (una tipologia, es. vero / adulterato). Poi misura campioni noti e aggiungili con CAMPIONE."))
                 .setNegativeButton(Ui.s("Cancel", "Annulla"), null).setNeutralButton(Ui.s("CLASS", "CLASSE"), mk).setPositiveButton(Ui.s("QUANTITY", "QUANTIT\u00C0"), mk).show();
     }
@@ -562,7 +562,7 @@ public class SpectroActivity extends Activity {
             final int nc = cls.size(); final boolean canAdd = !model.imported;
             if (canAdd) items.add(Ui.s("+ New class\u2026", "+ Nuova classe\u2026"));
             items.add(Ui.s("\uD83C\uDFA4 Say it", "\uD83C\uDFA4 Dillo a voce"));
-            new AlertDialog.Builder(this).setTitle(pred != null ? pred + Ui.s("  \u2014 what is it really?", "  \u2014 che cos'\u00E8 davvero?") : Ui.s("What is this sample?", "Che cos'\u00E8 questo campione?"))
+            new Ui.Dlg(this).setTitle(pred != null ? pred + Ui.s("  \u2014 what is it really?", "  \u2014 che cos'\u00E8 davvero?") : Ui.s("What is this sample?", "Che cos'\u00E8 questo campione?"))
                     .setItems(items.toArray(new String[0]), new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
                         if (w < nc) addSample(s, "", cls.get(w), Double.NaN);
                         else if (canAdd && w == nc) newClassDialog(s, "");
@@ -575,7 +575,7 @@ public class SpectroActivity extends Activity {
         final EditText v = new EditText(this); v.setSingleLine(true); v.setHint(Ui.s("True value", "Valore vero") + (model.unit.length() > 0 ? " [" + model.unit + "]" : "")); v.setText(value);
         v.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL | android.text.InputType.TYPE_NUMBER_FLAG_SIGNED);
         l.addView(n); l.addView(v);
-        new AlertDialog.Builder(this).setTitle(pred != null ? pred : Ui.s("Known sample for \"", "Campione noto per \"") + model.name + "\"").setView(l)
+        new Ui.Dlg(this).setTitle(pred != null ? pred : Ui.s("Known sample for \"", "Campione noto per \"") + model.name + "\"").setView(l)
                 .setNeutralButton(Ui.s("\uD83C\uDFA4 Voice", "\uD83C\uDFA4 Voce"), new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { listen(); } })
                 .setNegativeButton(Ui.s("Cancel", "Annulla"), null)
                 .setPositiveButton(Ui.s("Add", "Aggiungi"), new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
@@ -588,7 +588,7 @@ public class SpectroActivity extends Activity {
 
     private void newClassDialog(final Spectro.Stat s, String text) {
         final EditText n = new EditText(this); n.setSingleLine(true); n.setText(text); n.setSelection(n.getText().length());
-        new AlertDialog.Builder(this).setTitle(Ui.s("New class", "Nuova classe")).setView(n).setNegativeButton(Ui.s("Cancel", "Annulla"), null)
+        new Ui.Dlg(this).setTitle(Ui.s("New class", "Nuova classe")).setView(n).setNegativeButton(Ui.s("Cancel", "Annulla"), null)
                 .setPositiveButton(Ui.s("Add", "Aggiungi"), new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
                     String c = n.getText().toString().trim().toLowerCase(Locale.getDefault()); if (c.length() == 0) return;
                     for (String k : knownClasses()) if (k.equalsIgnoreCase(c)) c = k;
@@ -610,7 +610,7 @@ public class SpectroActivity extends Activity {
         final String match = best != null && bd <= Math.max(2, best.length() / 4) + 1 ? best : null;
         if (match == null && model.imported) { view.msg = Ui.s("\"" + heard + "\" is not one of the classes of this model", "\"" + heard + "\" non \u00E8 una delle classi di questo modello"); view.invalidate(); sampleDialog("", ""); return; }
         if (match == null) { newClassDialog(s, h); return; }
-        new AlertDialog.Builder(this).setTitle(Ui.s("Heard: ", "Ho capito: ") + heard).setMessage(Ui.s("Add this sample as  \"", "Aggiungere questo campione come  \"") + match + "\" ?")
+        new Ui.Dlg(this).setTitle(Ui.s("Heard: ", "Ho capito: ") + heard).setMessage(Ui.s("Add this sample as  \"", "Aggiungere questo campione come  \"") + match + "\" ?")
                 .setNegativeButton(Ui.s("No", "No"), new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { sampleDialog("", ""); } })
                 .setPositiveButton("OK", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { addSample(s, "", match, Double.NaN); } }).show();
     }
@@ -666,7 +666,7 @@ public class SpectroActivity extends Activity {
         final Spectro.Stat s = stat;
         if (s == null || s.n == 0) { view.msg = Ui.s("Nothing measured yet", "Nessuna misura disponibile"); view.invalidate(); return; }
         final EditText e = new EditText(this); e.setSingleLine(true); e.setText(prefs.getString("spSample", "")); e.setSelection(e.getText().length());
-        new AlertDialog.Builder(this).setTitle(Ui.s("Sample name", "Nome del campione")).setView(e)
+        new Ui.Dlg(this).setTitle(Ui.s("Sample name", "Nome del campione")).setView(e)
                 .setMessage(resultText(s))
                 .setNegativeButton(Ui.s("Cancel", "Annulla"), null)
                 .setPositiveButton(Ui.s("Add to CSV", "Aggiungi al CSV"), new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
@@ -698,7 +698,7 @@ public class SpectroActivity extends Activity {
     private void exportDialog() {
         final int n = logCount();
         if (n == 0) { view.msg = Ui.s("No measurements yet: tap an area, then MEASURE", "Nessuna misura: tocca un'area, poi MISURA"); view.invalidate(); return; }
-        new AlertDialog.Builder(this).setTitle("CSV").setMessage(String.format(Locale.US, Ui.s("%d measurements stored", "%d misure registrate"), n))
+        new Ui.Dlg(this).setTitle("CSV").setMessage(String.format(Locale.US, Ui.s("%d measurements stored", "%d misure registrate"), n))
                 .setNegativeButton(Ui.s("Cancel", "Annulla"), null)
                 .setNeutralButton(Ui.s("Export and clear", "Esporta e svuota"), new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { export(true); } })
                 .setPositiveButton(Ui.s("Export", "Esporta"), new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { export(false); } }).show();
@@ -800,7 +800,7 @@ public class SpectroActivity extends Activity {
                 + "MODELLI CALIBRATI\nPROGETTO > Nuovo: misura campioni noti e aggiungili con CAMPIONE (scrivi o di' che cosa sono: un valore per le quantit\u00E0, un nome per le classi). Da 3 valori o 2 classi il telefono calcola il modello, sceglie le variabili con la validazione incrociata e mostra l'errore; ogni nuovo campione lo affina. In PROGETTO > Metodo scegli come costruire il modello: lineare, PLS, foresta casuale, SVM, rete neurale, o il migliore di tutti in validazione incrociata (i non lineari richiedono 8 campioni, e molti di pi\u00F9 per essere affidabili). Ogni progetto conserva i propri campioni; PROGETTO > Campioni li elenca e li elimina. Un modello sostituisce l'INDICE e vale anche per la vista dal vivo.\n"
                 + "Esporta scrive il modello (JSON) e la tabella dei dati (CSV, una riga per campione con tutte le grandezze) in Download/UltraZoom, per l'addestramento al computer. Importa legge un JSON con name, unit, features (formule), coef e intercept (oppure classes, class_coef, class_intercept; facoltativi mean e scale per coefficienti standardizzati), o un CSV con una riga per termine: termine;coefficiente. Un modello PLS si importa come vettore di regressione finale. Si importano anche i modelli non lineari: reti neurali (MLP), foreste di alberi (random forest, extra trees, gradient boosting) e macchine a vettori di supporto, scritti dallo strumento Python uz_model_export.py a partire da scikit-learn. Con un modello importato, CAMPIONE mostra la predizione e ti lascia confermarla o correggerla: il modello viene affinato (offset e pendenza, oppure un offset per classe, pi\u00F9 una memoria locale delle correzioni) e le sue classi non cambiano mai.\n\n"
                 + "LIMITI\nLe foto normali sono elaborate dal telefono (bilanciamento del bianco, curva dei toni, matrice colore): i valori sono ripetibili su un telefono a impostazioni fisse, non assoluti. Acqua, umidit\u00E0 e tipo di polimero richiedono il vicino infrarosso e non si misurano con R, G, B.";
-        new AlertDialog.Builder(this).setTitle(Ui.s("Spectroscopy", "Spettroscopia")).setMessage(Ui.it ? it : en).setPositiveButton("OK", null).show();
+        new Ui.Dlg(this).setTitle(Ui.s("Spectroscopy", "Spettroscopia")).setMessage(Ui.it ? it : en).setPositiveButton("OK", null).show();
     }
 
     // ------------------------------------------------------------------ viewer

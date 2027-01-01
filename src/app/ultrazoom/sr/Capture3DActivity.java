@@ -59,13 +59,13 @@ import app.ultrazoom.sr.core.Pano;
  * This screen has its own small camera code and does not touch the main camera of the app.
  */
 public class Capture3DActivity extends Activity implements TextureView.SurfaceTextureListener, SensorEventListener {
-    static final int FREE = 0, ORBIT = 1, SPIRAL = 2, ARC = 3, FACADE = 4, ROOM = 5, TURNHAND = 6, TURNTABLE = 7;
-    static final String[] KEY = {"FREE", "ORBIT360", "SPIRAL720", "ARC180", "FACADE", "ROOM", "TURNHAND", "TURNTABLE"};
+    static final int FREE = 0, ORBIT = 1, SPIRAL = 2, ARC = 3, FACADE = 4, ROOM = 5, TURNHAND = 6, TURNTABLE = 7, MANUAL = 8;
+    static final String[] KEY = {"FREE", "ORBIT360", "SPIRAL720", "ARC180", "FACADE", "ROOM", "TURNHAND", "TURNTABLE", "MANUAL"};
     private static final int[] INTERVALS = {0, 1000, 2000, 3000, 5000};
 
     static String name(int s) {
         switch (s) { case ORBIT: return Ui.s("TURN 360°", "GIRO 360°"); case SPIRAL: return Ui.s("SPIRAL 720°", "SPIRALE 720°"); case ARC: return Ui.s("ARC 180° (face)", "ARCO 180° (volto)");
-            case FACADE: return Ui.s("FACADE / BUILDING", "FACCIATA / EDIFICIO"); case ROOM: return Ui.s("ROOM (interior)", "STANZA (interno)"); case TURNHAND: return Ui.s("PHONE STILL - TURN BY HAND", "TELEFONO FERMO - RUOTI A MANO"); case TURNTABLE: return Ui.s("PHONE STILL - TURNTABLE", "TELEFONO FERMO - PIATTAFORMA"); default: return Ui.s("FREE", "LIBERA"); }
+            case FACADE: return Ui.s("FACADE / BUILDING", "FACCIATA / EDIFICIO"); case ROOM: return Ui.s("ROOM (interior)", "STANZA (interno)"); case TURNHAND: return Ui.s("PHONE STILL - TURN BY HAND", "TELEFONO FERMO - RUOTI A MANO"); case TURNTABLE: return Ui.s("PHONE STILL - TURNTABLE", "TELEFONO FERMO - PIATTAFORMA"); case MANUAL: return Ui.s("MANUAL - you shoot", "MANUALE - scatti tu"); default: return Ui.s("FREE", "LIBERA"); }
     }
 
     static String describe(int s) {
@@ -77,6 +77,7 @@ public class Capture3DActivity extends Activity implements TextureView.SurfaceTe
             case ROOM: return Ui.s("Walk along the walls looking at the opposite side. Do not turn on the spot: take a step between pictures.", "Cammina lungo le pareti guardando il lato opposto. Non ruotare sul posto: fai un passo tra una foto e l'altra.");
             case TURNHAND: return Ui.s("Phone on a stand. Turn the object a little, take your hand away: the picture is taken when everything is still. Also upside down for the underside.", "Telefono su un supporto. Ruota un poco l'oggetto, togli la mano: la foto parte quando tutto è fermo. Anche capovolto, per la parte sotto.");
             case TURNTABLE: return Ui.s("Phone on a stand, object on a turning platform: one picture every few seconds.", "Telefono su un supporto, oggetto su una piattaforma che gira: una foto ogni pochi secondi.");
+            case MANUAL: return Ui.s("No automatic shots and no scheme: you move the phone or turn the object as you like and press SHOOT whenever you want.", "Nessuno scatto automatico e nessuno schema: muovi il telefono o ruoti l'oggetto come vuoi e premi SCATTA quando vuoi tu.");
             default: return Ui.s("Move as you like: a picture is taken whenever the view has changed enough.", "Muoviti come vuoi: viene scattata una foto ogni volta che l'inquadratura è cambiata abbastanza.");
         }
     }
@@ -98,7 +99,7 @@ public class Capture3DActivity extends Activity implements TextureView.SurfaceTe
         super.onCreate(b);
         Ui.init(this);
         getWindow().setStatusBarColor(0xFF000000); getWindow().setNavigationBarColor(0xFF000000); getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        scheme = Math.max(0, Math.min(7, getIntent().getIntExtra("scheme", FREE)));
+        scheme = Math.max(0, Math.min(8, getIntent().getIntExtra("scheme", FREE))); if (scheme == MANUAL) auto = false;
         dir = new File(sessionsDir(this), new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + "_" + KEY[scheme]);
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(0xFF000000);
         FrameLayout box = new FrameLayout(this);
@@ -339,7 +340,7 @@ public class Capture3DActivity extends Activity implements TextureView.SurfaceTe
 
     @Override public void onBackPressed() {
         if (files.isEmpty()) { Store.deleteDir(dir); super.onBackPressed(); return; }
-        new AlertDialog.Builder(this).setTitle(files.size() + Ui.s(" pictures taken", " foto scattate"))
+        new Ui.Dlg(this).setTitle(files.size() + Ui.s(" pictures taken", " foto scattate"))
                 .setItems(new String[]{Ui.s("Keep them and go back (3D later)", "Tienile ed esci (3D più tardi)"), Ui.s("Delete them and go back", "Eliminale ed esci"), Ui.s("Continue shooting", "Continua a scattare")}, new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int w) { if (w == 0) { if (files.size() >= 3) finishOk(false); else { writeMeta(); finish(); } } else if (w == 1) { Store.deleteDir(dir); finish(); } }
                 }).show();
@@ -348,6 +349,7 @@ public class Capture3DActivity extends Activity implements TextureView.SurfaceTe
     private String hint() {
         int n = files.size();
         if (n == 0) return Ui.s("Frame the subject and press SHOOT to start", "Inquadra il soggetto e premi SCATTA per iniziare");
+        if (scheme == MANUAL && !auto) return Ui.s("Press SHOOT when you want. Change the view a little each time (about 10 degrees)", "Premi SCATTA quando vuoi. Cambia di poco la vista ogni volta (circa 10 gradi)");
         if (fixed() && speed > 4 && speed < 90) return Ui.s("The phone is moving: it must stand still", "Il telefono si muove: deve restare fermo");
         if (scheme == TURNTABLE) return ivl == 0 ? Ui.s("AUTO is off: press AUTO to choose the interval, or SHOOT", "AUTO spento: premi AUTO per scegliere l'intervallo, oppure SCATTA") : Ui.s("One picture every ", "Una foto ogni ") + INTERVALS[ivl] / 1000 + Ui.s(" s. Aim at 30-40 per turn, then DONE", " s. Punta a 30-40 per giro, poi FINE");
         if (scheme == TURNHAND) return !movedSince || change <= 4f ? Ui.s("Turn the object a little (about 10 degrees)", "Ruota un poco l'oggetto (circa 10 gradi)") : System.currentTimeMillis() - stillSince < 1200 ? Ui.s("Hand away, keep still…", "Via la mano, fermo…") : Ui.s("Picture taken", "Foto scattata");
@@ -382,7 +384,7 @@ public class Capture3DActivity extends Activity implements TextureView.SurfaceTe
             p.setColor(0xA0000000); c.drawRect(x0 - Ui.dp(6), y0 - Ui.dp(20), x0 + bw + Ui.dp(6), y0 + Ui.dp(16), p);
             p.setColor(0xFF505050); c.drawRect(x0, y0, x0 + bw, y0 + Ui.dp(8), p); p.setColor(pr >= 1 ? 0xFF40D060 : Ui.led); c.drawRect(x0, y0, x0 + bw * Math.min(1, pr), y0 + Ui.dp(8), p);
             p.setColor(0xFFFFFFFF); p.setTextSize(Ui.dp(11)); p.setTextAlign(Paint.Align.CENTER);
-            String st = files.isEmpty() ? "" : pending ? Ui.s("saving…", "salvo…") : fixed() ? (scheme == TURNHAND ? (pr <= 0 ? "" : Ui.s("still…", "fermo…")) : Ui.s("next picture", "prossima foto")) : pr >= 1 ? (speed > 7 ? Ui.s("hold still…", "fermo un attimo…") : auto ? Ui.s("now", "ora") : Ui.s("press SHOOT", "premi SCATTA")) : Ui.s("next picture", "prossima foto") + " " + (int) (100 * Math.min(1, pr)) + " %";
+            String st = files.isEmpty() ? "" : pending ? Ui.s("saving…", "salvo…") : scheme == MANUAL && !auto ? Ui.s("manual", "manuale") : fixed() ? (scheme == TURNHAND ? (pr <= 0 ? "" : Ui.s("still…", "fermo…")) : Ui.s("next picture", "prossima foto")) : pr >= 1 ? (speed > 7 ? Ui.s("hold still…", "fermo un attimo…") : auto ? Ui.s("now", "ora") : Ui.s("press SHOOT", "premi SCATTA")) : Ui.s("next picture", "prossima foto") + " " + (int) (100 * Math.min(1, pr)) + " %";
             c.drawText(st, w / 2f, y0 - Ui.dp(6), p);
             // coverage diagram, bottom left
             float R = Ui.dp(40), cx = Ui.dp(12) + R, cy = h - Ui.dp(64) - R; p.setColor(0xA0000000); c.drawCircle(cx, cy, R + Ui.dp(8), p);

@@ -237,4 +237,44 @@ final class Ui {
             }
         }
     }
+
+    /**
+     * Dialog builder used everywhere in the app: a list of options is shown as separate, framed rows - bold title, explanation
+     * underneath in smaller letters, an arrow on the right - so that it is plain that each one can be tapped.
+     * A first line break in an item separates its title from its explanation.
+     */
+    static final class Dlg extends android.app.AlertDialog.Builder {
+        private final Context ctx; private boolean list;
+        Dlg(Context c) { super(c); ctx = c; }
+
+        @Override public android.app.AlertDialog.Builder setItems(final CharSequence[] items, android.content.DialogInterface.OnClickListener l) {
+            list = true;
+            return setAdapter(new android.widget.BaseAdapter() {
+                public int getCount() { return items.length; }
+                public Object getItem(int i) { return items[i]; }
+                public long getItemId(int i) { return i; }
+                public View getView(int i, View old, android.view.ViewGroup parent) { return row(ctx, String.valueOf(items[i])); }
+            }, l);
+        }
+
+        @Override public android.app.AlertDialog show() {
+            android.app.AlertDialog d = super.show();
+            try { android.widget.ListView lv = d.getListView(); if (list && lv != null) { lv.setDivider(null); lv.setDividerHeight(0); lv.setSelector(new android.graphics.drawable.ColorDrawable(0)); lv.setPadding(dp(10), dp(6), dp(10), dp(10)); lv.setClipToPadding(false); } } catch (Throwable t) { /* plain list */ }
+            return d;
+        }
+
+        static View row(Context c, String item) {
+            int nl = item.indexOf('\n'); String title = nl < 0 ? item : item.substring(0, nl), desc = nl < 0 ? null : item.substring(nl + 1).trim();
+            android.widget.FrameLayout wrap = new android.widget.FrameLayout(c); wrap.setPadding(0, dp(5), 0, dp(5));
+            android.widget.LinearLayout card = new android.widget.LinearLayout(c); card.setOrientation(android.widget.LinearLayout.HORIZONTAL); card.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable(); g.setColor(dark ? 0xFF2B2B2B : 0xFFF3F3F3); g.setCornerRadius(dp(10)); g.setStroke(dp(1), dark ? 0xFF5A5A5A : 0xFFB8B8B8);
+            card.setBackground(g); card.setPadding(dp(14), dp(12), dp(10), dp(12)); card.setMinimumHeight(dp(52));
+            android.widget.LinearLayout col = new android.widget.LinearLayout(c); col.setOrientation(android.widget.LinearLayout.VERTICAL);
+            android.widget.TextView t = new android.widget.TextView(c); t.setText(title); t.setTextSize(15.5f); t.setTypeface(Typeface.DEFAULT_BOLD); t.setTextColor(dark ? 0xFFFFFFFF : 0xFF101010); col.addView(t);
+            if (desc != null && desc.length() > 0) { android.widget.TextView e = new android.widget.TextView(c); e.setText(desc); e.setTextSize(12.5f); e.setTextColor(dark ? 0xFFB4B4B4 : 0xFF555555); e.setPadding(0, dp(4), 0, 0); e.setLineSpacing(dp(2), 1f); col.addView(e); }
+            card.addView(col, new android.widget.LinearLayout.LayoutParams(0, -2, 1));
+            android.widget.TextView arrow = new android.widget.TextView(c); arrow.setText("\u203A"); arrow.setTextSize(24); arrow.setTextColor(led); arrow.setPadding(dp(10), 0, dp(4), dp(3)); card.addView(arrow);
+            wrap.addView(card, new android.widget.FrameLayout.LayoutParams(-1, -2)); return wrap;
+        }
+    }
 }
