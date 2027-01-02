@@ -37,7 +37,7 @@ import app.ultrazoom.sr.core.Session;
 import app.ultrazoom.sr.core.Stacker;
 
 public class MainActivity extends Activity implements Cam.Cb, TextureView.SurfaceTextureListener {
-    static final String VERSION = "1.18.0";
+    static final String VERSION = "1.19.0";
     private static final int T_SHUTTER = 0, T_ISO = 1, T_EV = 2, T_WB = 3, T_FOCUS = 4, T_FRAMES = 5, T_INTERVAL = 6, T_SCALE = 7, T_KEEP = 8, T_TIMER = 9, T_BRACKET = 10, T_DEPTH = 11, T_SIZE = 12, T_AUDIO = 13, T_NEAR = 14, T_FAR = 15, T_MBAND = 16, T_MALPHA = 17, T_MTYPE = 18, T_PTYPE = 19, T_BASE = 20, T_CHAN = 21;
     private static final int MOTION = 10;
     static final float[] M_LOW = {0.15f, 0.8f, 2f, 0.05f, 5f}, M_HIGH = {0.6f, 2.5f, 7f, 0.3f, 12f};
@@ -161,6 +161,7 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
 
     private void openCamera() {
         { boolean fm = prefs.getBoolean("forceManual", false), xl = prefs.getBoolean("extendLong", true); if (fm != Cam.forceManual || xl != Cam.extendLong) { Cam.forceManual = fm; Cam.extendLong = xl; cam.infos.clear(); }
+            Cam.lxVariant = prefs.getInt("lxVariant", 0);
             Cam.mainsHz = prefs.getBoolean("mains60", false) ? 60 : 50; Cam.antiFlicker = prefs.getBoolean("antiFlicker", true); }
         if (cam.infos.isEmpty()) cam.scan();
         if (cam.infos.isEmpty()) { ov.msg = Ui.s("No usable camera found", "Nessuna fotocamera utilizzabile"); ov.invalidate(); return; }
@@ -438,7 +439,7 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
         if (!tabVisible(tab)) tab = T_WB;
         String[] l; int idx = 0;
         switch (tab) {
-            case T_SHUTTER: if (shutterVals.length == 0) { l = new String[]{"AUTO"}; break; } l = new String[shutterVals.length]; for (int k = 0; k < l.length; k++) l[k] = fmtExp(shutterVals[k]) + (cam.info != null && cam.info.exp != null && shutterVals[k] > cam.info.exp.getUpper() * 1.05 ? "*" : "");   // * = composite: several frames added up
+            case T_SHUTTER: if (shutterVals.length == 0) { l = new String[]{"AUTO"}; break; } l = new String[shutterVals.length]; for (int k = 0; k < l.length; k++) l[k] = fmtExp(shutterVals[k]) + (!Cam.lxReal() && cam.info != null && cam.info.exp != null && shutterVals[k] > cam.info.exp.getUpper() * 1.05 ? "*" : "");   // * = composite: several frames added up
                 idx = nearest(shutterVals, cam.expAuto ? Math.max(1, metaExp) : cam.expNs); break;
             case T_ISO: if (isoVals.length == 0) { l = new String[]{"AUTO"}; break; } l = new String[isoVals.length]; for (int k = 0; k < l.length; k++) l[k] = String.valueOf(isoVals[k]);
                 idx = nearest(isoVals, cam.isoAuto ? metaIso : cam.iso); break;
@@ -468,7 +469,7 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
     }
 
     /** The shutter time chosen by hand is longer than this camera gives to apps: it is made of several frames added up. */
-    private boolean composite() { return cam.info != null && cam.info.manual && cam.info.exp != null && !cam.expAuto && cam.expNs > cam.info.exp.getUpper() * 1.05; }
+    private boolean composite() { return !Cam.lxReal() && cam.info != null && cam.info.manual && cam.info.exp != null && !cam.expAuto && cam.expNs > cam.info.exp.getUpper() * 1.05; }
 
     /** Frames for a composite long exposure in PHOTO: as many as fill the time, at most 32 (memory and waiting time). */
     private int compositeFrames() { return (int) Math.max(2, Math.min(32, Math.ceil(cam.expNs / (double) cam.info.exp.getUpper()))); }
@@ -1135,6 +1136,7 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
             tog(l, Ui.s("Anti-flicker: automatic shutter times stay on whole pulses of lamp light", "Anti-sfarfallio: i tempi automatici restano su impulsi interi della luce artificiale"), "antiFlicker", true, rebuild[0]);
             tog(l, Ui.s("Mains at 60 Hz (Americas, part of Japan) instead of 50 Hz", "Rete elettrica a 60 Hz (Americhe, parte del Giappone) invece di 50 Hz"), "mains60", false, rebuild[0]);
             tog(l, Ui.s("Long exposures up to 60 s made of several frames added up, when the camera gives less (marked *; applies when the app is reopened)", "Pose lunghe fino a 60 s composte da pi\u00F9 scatti sommati, quando la fotocamera concede meno (segnate con *; vale alla riapertura dell'app)"), "extendLong", true, rebuild[0]);
+            { Ui.LedButton lx = btn(Ui.s("LONG EXPOSURE TEST: does this phone give real long exposures?", "PROVA POSE LUNGHE: questo telefono concede pose lunghe vere?"), Cam.lxReal() ? Ui.s("REAL", "VERE") : prefs.getString("lxReport", "").length() > 0 ? Ui.s("COMPOSITE", "COMPOSTE") : Ui.s("RUN", "AVVIA"), new Act() { public void run() { d.dismiss(); Intent it = new Intent(MainActivity.this, LongExpTestActivity.class); if (cam.info != null) it.putExtra("id", cam.info.id); startActivity(it); } }); lx.showLed = false; lx.on = true; l.addView(lx, lp(-1, Ui.dp(56), 0)); }
             tog(l, Ui.s("Astro: sigma-clipping (satellites, hot pixels)", "Astro: sigma-clipping (satelliti, hot pixel)"), "sigma", true, rebuild[0]);
             tog(l, Ui.s("Astro: also save 16-bit TIFF", "Astro: salva anche TIFF 16 bit"), "tiffAstro", true, rebuild[0]);
             tog(l, Ui.s("Always save 16-bit TIFF (Download/UltraZoom)", "Salva sempre TIFF 16 bit (Download/UltraZoom)"), "tiff", false, rebuild[0]);

@@ -129,6 +129,9 @@ final class Cam {
     static int mainsHz = 50; static boolean antiFlicker = true;
     /** Offer shutter times longer than the camera declares (many phones accept them all the same); what the camera really did is checked after the shot. */
     static boolean extendLong = true;
+    /** Result of the long-exposure test (LongExpTestActivity): 0 = the phone refuses real long exposures (they are made composite); 1, 3, 5, 7 = the way of asking that really works. */
+    static int lxVariant;
+    static boolean lxReal() { return lxVariant == 1 || lxVariant == 3 || lxVariant == 5 || lxVariant == 7; }
     /** Exposure time of the last frame actually captured (0 = unknown). */
     volatile long capExp;
     /** Composite long exposure of the running capture: the time asked for (0 = none), the ISO it was asked with and the ISO really requested per frame. */
@@ -347,10 +350,11 @@ final class Cam {
             if (capture) {
                 // Longer than this camera gives to apps: every frame is taken at the longest time it gives, with the ISO raised as far as it goes;
                 // the frames are then added up (see MainActivity.process) so that the picture gathers light for the whole time asked for.
-                if (t > i.exp.getUpper()) { double k = t / (double) i.exp.getUpper(); compT = t; compIso0 = s; t = i.exp.getUpper(); s = (int) Math.min(i.iso.getUpper(), Math.round(s * k)); compIso = s; }
+                if (t > i.exp.getUpper() && lxReal()) { compT = 0; if (lxVariant == 5) b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_OFF); }   // the test proved that this phone takes the long time as asked
+                else if (t > i.exp.getUpper()) { double k = t / (double) i.exp.getUpper(); compT = t; compIso0 = s; t = i.exp.getUpper(); s = (int) Math.min(i.iso.getUpper(), Math.round(s * k)); compIso = s; }
                 else compT = 0;
             }
-            t = Math.max(i.exp.getLower(), Math.min(i.exp.getUpper(), t)); s = Math.max(i.iso.getLower(), Math.min(i.iso.getUpper(), s));
+            t = Math.max(i.exp.getLower(), Math.min(capture && lxReal() ? Math.max(i.exp.getUpper(), i.expHi) : i.exp.getUpper(), t)); s = Math.max(i.iso.getLower(), Math.min(i.iso.getUpper(), s));
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, t);
             b.set(CaptureRequest.SENSOR_SENSITIVITY, s);
@@ -553,7 +557,8 @@ final class Cam {
     }
 
     private void shoot(boolean withPreview) throws Exception {
-        CaptureRequest.Builder b = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+        CaptureRequest.Builder b; boolean longReal = lxVariant == 3 && info != null && info.exp != null && !expAuto && expNs > info.exp.getUpper();
+        try { b = dev.createCaptureRequest(longReal ? CameraDevice.TEMPLATE_MANUAL : CameraDevice.TEMPLATE_STILL_CAPTURE); } catch (Throwable t) { b = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE); }
         b.addTarget(reader.getSurface());
         if (withPreview) b.addTarget(previewSurface);
         fill(b, true);
