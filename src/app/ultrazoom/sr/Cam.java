@@ -131,6 +131,8 @@ final class Cam {
     static boolean extendLong = true;
     /** Exposure time of the last frame actually captured (0 = unknown). */
     volatile long capExp;
+    /** Composite long exposure of the running capture: the time asked for (0 = none), the ISO it was asked with and the ISO really requested per frame. */
+    volatile long compT; volatile int compIso0, compIso;
 
     /** A shutter time on a whole number of light pulses (no bands, no flicker under lamps); times shorter than one pulse cannot be helped and are left alone. */
     long flickerSafe(long t) { if (!antiFlicker || mainsHz <= 0) return t; long p = 1000000000L / (2L * mainsHz); if (t < p) return t; return Math.max(p, Math.round(t / (double) p) * p); }
@@ -159,7 +161,7 @@ final class Cam {
                     if (forceManual && i.iso == null) i.iso = new Range<Integer>(50, 6400);
                     i.manual = (i.manualDeclared || aeOff || forceManual) && i.exp != null && i.iso != null;
                     if (i.exp != null) { Long mfd = ch.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION); i.expHi = i.exp.getUpper(); if (mfd != null && mfd > i.expHi) i.expHi = Math.min(mfd, 60000000000L);
-                        if (extendLong && i.expHi < 30000000000L) i.expHi = 30000000000L; i.why += ", max frame " + (mfd == null ? "?" : String.format(java.util.Locale.US, "%.2fs", mfd / 1e9)); }
+                        if (extendLong && i.expHi < 60000000000L) i.expHi = 60000000000L; i.why += ", max frame " + (mfd == null ? "?" : String.format(java.util.Locale.US, "%.2fs", mfd / 1e9)); }
                     i.manualWb = has(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING);
                     Size[] raws = map.getOutputSizes(ImageFormat.RAW_SENSOR);
                     i.raw = has(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) && raws != null && raws.length > 0;
@@ -342,7 +344,13 @@ final class Cam {
             if (!capture && t > pvMax) { // preview simulation of long exposures
                 double k = t / (double) pvMax; t = pvMax; s = (int) Math.min(i.iso.getUpper(), Math.round(s * k));
             }
-            t = Math.max(i.exp.getLower(), Math.min(Math.max(i.exp.getUpper(), i.expHi), t)); s = Math.max(i.iso.getLower(), Math.min(i.iso.getUpper(), s));
+            if (capture) {
+                // Longer than this camera gives to apps: every frame is taken at the longest time it gives, with the ISO raised as far as it goes;
+                // the frames are then added up (see MainActivity.process) so that the picture gathers light for the whole time asked for.
+                if (t > i.exp.getUpper()) { double k = t / (double) i.exp.getUpper(); compT = t; compIso0 = s; t = i.exp.getUpper(); s = (int) Math.min(i.iso.getUpper(), Math.round(s * k)); compIso = s; }
+                else compT = 0;
+            }
+            t = Math.max(i.exp.getLower(), Math.min(i.exp.getUpper(), t)); s = Math.max(i.iso.getLower(), Math.min(i.iso.getUpper(), s));
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, t);
             b.set(CaptureRequest.SENSOR_SENSITIVITY, s);
@@ -467,7 +475,7 @@ final class Cam {
                 ses = s; rot = rotation; total = frames; saved = 0; written = 0; submitted = 0; inFlight = 0; failed = 0; intervalMs = interval;
                 firstResult = null; results.clear(); dng = useRaw && mode == PHOTO;
                 manual = manualNext; manualNext = false;
-                hdrEv = ev; sweep = focusSweep; ovExp = 0; ovFocus = -1; locks = false; stream = false;
+                hdrEv = ev; sweep = focusSweep; ovExp = 0; compT = 0; capExp = 0; ovFocus = -1; locks = false; stream = false;
                 busy = true;
                 // 1) switch the repeating request to the capture configuration (same lens / zoom as the frames to come)
                 boolean lensChange = Math.abs(capZoom - halZoom(zoom)) > 0.01f;

@@ -28,6 +28,8 @@ public final class Stacker {
         public long maxOutPx = 24000000L;
         public float rawGain = 0;          // 0 = auto
         public int refIndex = -1;          // force reference frame (-1 = automatic)
+        /** Composite long exposure: the merged picture is brightened as if the light of this many frames had been added up (1 = as is). Applied in linear light. */
+        public float expGain = 1f;
         public int minLong = 3000;         // never deliver an image smaller than this on its long side (digital zoom crops are enlarged)
         public Hook hook;                  // optional: custom per-frame weight maps (focus stacking)
     }
@@ -529,9 +531,11 @@ public final class Stacker {
                     });
                 }
                 final int jEnd = Math.min(OH, j0 + BH), off = j0 - ja;
+                final float eg = p.expGain > 1.001f ? (float) Math.pow(p.expGain, 1 / 2.2) : 1f;   // a factor g in linear light is g^(1/2.2) on the gamma-encoded values
                 for (int r = 0; r < jEnd - j0; r++) {
                     int o = (r + off) * OW, d = r * OW * 3;
                     for (int i = 0; i < OW; i++) {
+                        if (eg != 1f) { R[o + i] *= eg; G[o + i] *= eg; B[o + i] *= eg; }
                         out16[d++] = to16(R[o + i]); out16[d++] = to16(G[o + i]); out16[d++] = to16(B[o + i]);
                     }
                 }
