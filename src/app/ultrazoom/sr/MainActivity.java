@@ -37,7 +37,7 @@ import app.ultrazoom.sr.core.Session;
 import app.ultrazoom.sr.core.Stacker;
 
 public class MainActivity extends Activity implements Cam.Cb, TextureView.SurfaceTextureListener {
-    static final String VERSION = "1.16.0";
+    static final String VERSION = "1.17.0";
     private static final int T_SHUTTER = 0, T_ISO = 1, T_EV = 2, T_WB = 3, T_FOCUS = 4, T_FRAMES = 5, T_INTERVAL = 6, T_SCALE = 7, T_KEEP = 8, T_TIMER = 9, T_BRACKET = 10, T_DEPTH = 11, T_SIZE = 12, T_AUDIO = 13, T_NEAR = 14, T_FAR = 15, T_MBAND = 16, T_MALPHA = 17, T_MTYPE = 18, T_PTYPE = 19, T_BASE = 20, T_CHAN = 21;
     private static final int MOTION = 10;
     static final float[] M_LOW = {0.15f, 0.8f, 2f, 0.05f, 5f}, M_HIGH = {0.6f, 2.5f, 7f, 0.3f, 12f};
@@ -47,8 +47,9 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
     private static final int[] ORDER = {Cam.PHOTO, Cam.SR, Cam.HDR, Cam.ASTRO, Cam.LUCKY, Cam.STACK, Cam.PANO, Cam.STEREO, MOTION, Cam.VIDEO, Cam.AUDIO};
     private static final String[] BRACKETS = {"3\u00D7 \u00B11EV", "3\u00D7 \u00B12EV", "5\u00D7 \u00B11EV", "5\u00D7 \u00B12EV"};
     private static final int[] FR_STACK = {6, 8, 10, 15, 20, 30, 45, 60, 80, 100}, DEPTHS = {5, 10, 20, 40, 70, 100}, SIZES = {0, 10, 20, 50, 100, 200};
-    private static final long[] SHUTTERS = {125000L, 250000L, 500000L, 1000000L, 2000000L, 4000000L, 8000000L, 16666667L, 33333333L, 66666667L,
-            125000000L, 250000000L, 500000000L, 1000000000L, 2000000000L, 4000000000L, 8000000000L, 15000000000L, 30000000000L, 60000000000L};
+    // 1/32000 s ... 60 s; includes the times that sit on whole pulses of lamp light (1/100, 1/50, 1/25, 1/10 for 50 Hz; 1/120, 1/60, 1/30, 1/15 for 60 Hz)
+    private static final long[] SHUTTERS = {31250L, 62500L, 125000L, 250000L, 500000L, 1000000L, 2000000L, 4000000L, 8000000L, 8333333L, 10000000L, 16666667L, 20000000L, 33333333L, 40000000L, 66666667L, 100000000L,
+            125000000L, 200000000L, 250000000L, 500000000L, 1000000000L, 2000000000L, 3000000000L, 4000000000L, 5000000000L, 6000000000L, 8000000000L, 10000000000L, 13000000000L, 15000000000L, 20000000000L, 25000000000L, 30000000000L, 60000000000L};
     private static final int[] ISOS = {25, 32, 40, 50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000, 20000, 25600, 32000, 40000, 51200, 64000, 80000, 102400};
     private static final int[] FR_SR = {4, 6, 8, 10, 15, 20, 30}, FR_ASTRO = {1, 3, 5, 10, 15, 20, 30, 50, 100, 0}, FR_LUCKY = {30, 60, 100, 150, 200, 300, 500};
     private static final int[] INTERVALS = {0, 1, 2, 5, 10, 20, 30, 60}, KEEPS = {5, 10, 20, 30, 50, 75, 100}, TIMERS = {0, 2, 5, 10};
@@ -159,7 +160,8 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
     @Override public void onSurfaceTextureUpdated(SurfaceTexture s) { }
 
     private void openCamera() {
-        { boolean fm = prefs.getBoolean("forceManual", false); if (fm != Cam.forceManual) { Cam.forceManual = fm; cam.infos.clear(); } }
+        { boolean fm = prefs.getBoolean("forceManual", false), xl = prefs.getBoolean("extendLong", true); if (fm != Cam.forceManual || xl != Cam.extendLong) { Cam.forceManual = fm; Cam.extendLong = xl; cam.infos.clear(); }
+            Cam.mainsHz = prefs.getBoolean("mains60", false) ? 60 : 50; Cam.antiFlicker = prefs.getBoolean("antiFlicker", true); }
         if (cam.infos.isEmpty()) cam.scan();
         if (cam.infos.isEmpty()) { ov.msg = Ui.s("No usable camera found", "Nessuna fotocamera utilizzabile"); ov.invalidate(); return; }
         if (!tv.isAvailable()) return;
@@ -170,7 +172,8 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
         cam.rawFrames = prefs.getBoolean("rawFrames", false);
         // device-specific value lists
         ArrayList<Long> sv = new ArrayList<Long>();
-        if (i.manual) { for (long v : SHUTTERS) if (v >= i.exp.getLower() && v <= i.exp.getUpper()) sv.add(v); if (sv.isEmpty() || sv.get(sv.size() - 1) < i.exp.getUpper() * 0.8) sv.add(i.exp.getUpper()); }
+        if (i.manual) { long hi = Math.max(i.exp.getUpper(), i.expHi); for (long v : SHUTTERS) if (v >= i.exp.getLower() && v <= hi) sv.add(v); if (sv.isEmpty() || sv.get(sv.size() - 1) < hi * 0.8) sv.add(hi);
+            if (sv.get(0) > i.exp.getLower() * 1.3) sv.add(0, i.exp.getLower()); }   // always down to the fastest time this camera allows
         shutterVals = new long[sv.size()]; for (int k = 0; k < sv.size(); k++) shutterVals[k] = sv.get(k);
         ArrayList<Integer> iv = new ArrayList<Integer>();
         if (i.manual) { for (int v : ISOS) if (v >= i.iso.getLower() && v <= i.iso.getUpper()) iv.add(v); if (iv.isEmpty()) iv.add(i.iso.getLower()); if (iv.get(iv.size() - 1) < i.iso.getUpper() * 0.9) iv.add(i.iso.getUpper()); }   // always up to the highest sensitivity this camera allows
@@ -435,7 +438,7 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
         if (!tabVisible(tab)) tab = T_WB;
         String[] l; int idx = 0;
         switch (tab) {
-            case T_SHUTTER: if (shutterVals.length == 0) { l = new String[]{"AUTO"}; break; } l = new String[shutterVals.length]; for (int k = 0; k < l.length; k++) l[k] = fmtExp(shutterVals[k]);
+            case T_SHUTTER: if (shutterVals.length == 0) { l = new String[]{"AUTO"}; break; } l = new String[shutterVals.length]; for (int k = 0; k < l.length; k++) l[k] = fmtExp(shutterVals[k]) + (cam.info != null && cam.info.exp != null && shutterVals[k] > cam.info.exp.getUpper() ? "*" : "");   // * = longer than the camera declares
                 idx = nearest(shutterVals, cam.expAuto ? Math.max(1, metaExp) : cam.expNs); break;
             case T_ISO: if (isoVals.length == 0) { l = new String[]{"AUTO"}; break; } l = new String[isoVals.length]; for (int k = 0; k < l.length; k++) l[k] = String.valueOf(isoVals[k]);
                 idx = nearest(isoVals, cam.isoAuto ? metaIso : cam.iso); break;
@@ -475,7 +478,10 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
         if (i == null) return;
         switch (tab) {
             case T_SHUTTER: if (shutterVals.length == 0) return; if (cam.expAuto && cam.isoAuto) { cam.iso = metaIso > 0 ? isoVals[nearest(isoVals, metaIso)] : cam.iso; }
-                cam.expNs = shutterVals[idx]; cam.expAuto = false; enterSemiAuto(); break;
+                cam.expNs = shutterVals[idx]; cam.expAuto = false; enterSemiAuto();
+                if (cam.info != null && cam.info.exp != null && cam.expNs > cam.info.exp.getUpper()) { ov.msg = Ui.s("* Longer than this camera declares: it is tried all the same; after the shot the app tells you the time really used. The preview stays at 1/10 s.", "* Pi\u00F9 lungo di quanto questa fotocamera dichiara: si prova lo stesso; dopo lo scatto l'app ti dice il tempo realmente usato. L'anteprima resta a 1/10 s."); msgHold = System.currentTimeMillis() + 9000; }
+                else if (cam.flickerSafe(cam.expNs) != cam.expNs || cam.expNs < 1000000000L / (2L * Cam.mainsHz)) { ov.msg = Ui.s("Under lamps this time gives bands or flicker: the light pulses " + 2 * Cam.mainsHz + " times a second. Free of it: ", "Con luce artificiale questo tempo d\u00E0 bande o sfarfallio: la luce pulsa " + 2 * Cam.mainsHz + " volte al secondo. Ne sono esenti: ") + (Cam.mainsHz == 50 ? "1/100, 1/50, 1/25, 1/10" : "1/120, 1/60, 1/30, 1/15") + Ui.s(" and longer. In daylight every time is fine.", " e pi\u00F9 lunghi. Alla luce del sole ogni tempo va bene."); msgHold = System.currentTimeMillis() + 9000; }
+                break;
             case T_ISO: if (isoVals.length == 0) return; cam.iso = isoVals[idx]; cam.isoAuto = false; enterSemiAuto(); break;
             case T_EV: cam.ev = i.aeComp.getLower() + idx; break;
             case T_WB: if (idx < 6) cam.wbMode = idx; else { cam.wbMode = 6; cam.kelvin = 2000 + 250 * (idx - 6); } break;
@@ -593,7 +599,7 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
                 if (Math.abs(Math.log(ratio)) > 0.12) {
                     float fct = (float) Math.max(0.6, Math.min(1.7, Math.pow(ratio, 1.2)));
                     if (cam.isoAuto) cam.softIso = Math.max(cam.info.iso.getLower(), Math.min(cam.info.iso.getUpper(), Math.round(cam.softIso * fct)));
-                    else cam.softExp = Math.max(cam.info.exp.getLower(), Math.min(Math.min(cam.info.exp.getUpper(), 500000000L), (long) (cam.softExp * fct)));
+                    else cam.softExp = Math.max(cam.info.exp.getLower(), Math.min(Math.min(cam.info.exp.getUpper(), 500000000L), (long) (cam.flickerSafe(cam.softExp) * fct)));   // from the time really in use (whole light pulses): no drifting, no hunting
                     cam.update();
                 }
             }
@@ -699,6 +705,10 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
         ui.post(new Runnable() { public void run() {
             applyViewZoom(); ov.marks = null; panoOn = false; unfreeze(450);
             if (dir == null) { shutter.set(0, 0); ov.progress = -1; ov.msg = err == null ? "" : err; msgHold = System.currentTimeMillis() + 10000; ov.invalidate(); return; }
+            try {   // a long time was asked for: did the camera really use it?
+                if (cam.info != null && cam.info.manual && !cam.expAuto && mode != Cam.HDR && cam.capExp > 0 && cam.expNs > 50000000L && cam.capExp < 0.6 * cam.expNs)
+                    android.widget.Toast.makeText(MainActivity.this, Ui.s("The camera used ", "La fotocamera ha usato ") + fmtExp(cam.capExp) + Ui.s(" instead of ", " invece di ") + fmtExp(cam.expNs) + Ui.s(": this phone does not give apps longer times on this lens. For long exposures use ASTRO (many shots added together).", ": questo telefono non concede alle app tempi pi\u00F9 lunghi su questa ottica. Per le pose lunghe usa ASTRO (molti scatti sommati)."), android.widget.Toast.LENGTH_LONG).show();
+            } catch (Throwable t) { /* only a note */ }
             process(dir);
         } });
     }
@@ -1117,6 +1127,9 @@ public class MainActivity extends Activity implements Cam.Cb, TextureView.Surfac
             tog(l, Ui.s("Robust merge (rejects moving objects)", "Fusione robusta (scarta oggetti in movimento)"), "robust", true, rebuild[0]);
             tog(l, Ui.s("Unprocessed frames for stacking (no ISP sharpening; softer preview while shooting)", "Scatti non elaborati per lo stacking (senza nitidezza ISP; anteprima pi\u00F9 morbida durante la raffica)"), "rawFrames", false, rebuild[0]);
             tog(l, Ui.s("Force manual time and ISO on lenses that do not offer them (applies when the app is reopened; switch off if the picture goes wrong)", "Forza tempo e ISO manuali sulle ottiche che non li offrono (vale alla riapertura dell'app; spegni se l'immagine va male)"), "forceManual", false, rebuild[0]);
+            tog(l, Ui.s("Anti-flicker: automatic shutter times stay on whole pulses of lamp light", "Anti-sfarfallio: i tempi automatici restano su impulsi interi della luce artificiale"), "antiFlicker", true, rebuild[0]);
+            tog(l, Ui.s("Mains at 60 Hz (Americas, part of Japan) instead of 50 Hz", "Rete elettrica a 60 Hz (Americhe, parte del Giappone) invece di 50 Hz"), "mains60", false, rebuild[0]);
+            tog(l, Ui.s("Offer shutter times up to 30 s even if the camera declares less (marked *; applies when the app is reopened)", "Offri tempi fino a 30 s anche se la fotocamera ne dichiara meno (segnati con *; vale alla riapertura dell'app)"), "extendLong", true, rebuild[0]);
             tog(l, Ui.s("Astro: sigma-clipping (satellites, hot pixels)", "Astro: sigma-clipping (satelliti, hot pixel)"), "sigma", true, rebuild[0]);
             tog(l, Ui.s("Astro: also save 16-bit TIFF", "Astro: salva anche TIFF 16 bit"), "tiffAstro", true, rebuild[0]);
             tog(l, Ui.s("Always save 16-bit TIFF (Download/UltraZoom)", "Salva sempre TIFF 16 bit (Download/UltraZoom)"), "tiff", false, rebuild[0]);

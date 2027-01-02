@@ -51,7 +51,7 @@ final class Cam {
     }
 
     static final class Info {
-        String id, label, why = ""; boolean manualDeclared; boolean front, manual, raw, manualWb, zoomApi, hasOis, hasNrOff, hasNrMin, hasEdgeOff, hasLsm;
+        String id, label, why = ""; boolean manualDeclared; long expHi; /* expHi: longest shutter time offered (declared, or extended) */ boolean front, manual, raw, manualWb, zoomApi, hasOis, hasNrOff, hasNrMin, hasEdgeOff, hasLsm;
         CameraCharacteristics ch;
         Range<Long> exp; Range<Integer> iso; Range<Integer> aeComp;
         float minFocus, equiv, zoomMin = 1, zoomMax = 1, aeStep = 0.33f;
@@ -125,6 +125,15 @@ final class Cam {
 
     /** Settings switch: try manual time and ISO also on cameras that do not offer them. */
     static boolean forceManual;
+    /** Mains frequency of the lamps (50 Hz: the light pulses 100 times a second) and whether automatically chosen shutter times are kept on whole pulses. */
+    static int mainsHz = 50; static boolean antiFlicker = true;
+    /** Offer shutter times longer than the camera declares (many phones accept them all the same); what the camera really did is checked after the shot. */
+    static boolean extendLong = true;
+    /** Exposure time of the last frame actually captured (0 = unknown). */
+    volatile long capExp;
+
+    /** A shutter time on a whole number of light pulses (no bands, no flicker under lamps); times shorter than one pulse cannot be helped and are left alone. */
+    long flickerSafe(long t) { if (!antiFlicker || mainsHz <= 0) return t; long p = 1000000000L / (2L * mainsHz); if (t < p) return t; return Math.max(p, Math.round(t / (double) p) * p); }
 
     void scan() {
         infos.clear();
@@ -149,6 +158,8 @@ final class Cam {
                     if (forceManual && i.exp == null) i.exp = new Range<Long>(100000L, 30000000000L);
                     if (forceManual && i.iso == null) i.iso = new Range<Integer>(50, 6400);
                     i.manual = (i.manualDeclared || aeOff || forceManual) && i.exp != null && i.iso != null;
+                    if (i.exp != null) { Long mfd = ch.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION); i.expHi = i.exp.getUpper(); if (mfd != null && mfd > i.expHi) i.expHi = Math.min(mfd, 60000000000L);
+                        if (extendLong && i.expHi < 30000000000L) i.expHi = 30000000000L; i.why += ", max frame " + (mfd == null ? "?" : String.format(java.util.Locale.US, "%.2fs", mfd / 1e9)); }
                     i.manualWb = has(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING);
                     Size[] raws = map.getOutputSizes(ImageFormat.RAW_SENSOR);
                     i.raw = has(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) && raws != null && raws.length > 0;
@@ -326,11 +337,12 @@ final class Cam {
             if (i.aeComp != null) b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, Math.max(i.aeComp.getLower(), Math.min(i.aeComp.getUpper(), ev)));
             if (lock) b.set(CaptureRequest.CONTROL_AE_LOCK, true);
         } else {
-            long t = expAuto ? softExp : expNs; int s = isoAuto ? softIso : iso;
-            if (!capture && t > 100000000L) { // preview simulation of long exposures
-                double k = t / 1e8; t = 100000000L; s = (int) Math.min(i.iso.getUpper(), Math.round(s * k));
+            long t = expAuto ? flickerSafe(softExp) : expNs; int s = isoAuto ? softIso : iso;
+            long pvMax = Math.min(100000000L, i.exp.getUpper());   // the preview never goes beyond 1/10 s, nor beyond what the camera declares
+            if (!capture && t > pvMax) { // preview simulation of long exposures
+                double k = t / (double) pvMax; t = pvMax; s = (int) Math.min(i.iso.getUpper(), Math.round(s * k));
             }
-            t = Math.max(i.exp.getLower(), Math.min(i.exp.getUpper(), t)); s = Math.max(i.iso.getLower(), Math.min(i.iso.getUpper(), s));
+            t = Math.max(i.exp.getLower(), Math.min(Math.max(i.exp.getUpper(), i.expHi), t)); s = Math.max(i.iso.getLower(), Math.min(i.iso.getUpper(), s));
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, t);
             b.set(CaptureRequest.SENSOR_SENSITIVITY, s);
@@ -566,6 +578,7 @@ final class Cam {
     private final CameraCaptureSession.CaptureCallback burstCb = new CameraCaptureSession.CaptureCallback() {
         @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest rq, TotalCaptureResult r) {
             if (firstResult == null) firstResult = r;
+            Long ce = r.get(CaptureResult.SENSOR_EXPOSURE_TIME); if (ce != null) capExp = ce;
             Long ts = r.get(CaptureResult.SENSOR_TIMESTAMP);
             if (dng && ts != null) synchronized (results) { results.put(ts, r); results.notifyAll(); }
         }
