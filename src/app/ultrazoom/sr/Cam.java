@@ -131,7 +131,9 @@ final class Cam {
     static boolean extendLong = true;
     /** Result of the long-exposure test (LongExpTestActivity): 0 = the phone refuses real long exposures (they are made composite); 1, 3, 5, 7 = the way of asking that really works. */
     static int lxVariant;
-    static boolean lxReal() { return lxVariant == 1 || lxVariant == 3 || lxVariant == 5 || lxVariant == 7; }
+    static boolean lxReal() { return lxVariant == 1 || lxVariant == 3 || lxVariant == 5 || lxVariant == 7 || lxVariant == 8; }
+    /** Way 8 of the test: the frame duration is left to the camera instead of being set to the exposure time. */
+    static boolean lxShortFrame() { return lxVariant == 8; }
     /** Exposure time of the last frame actually captured (0 = unknown). */
     volatile long capExp;
     /** Composite long exposure of the running capture: the time asked for (0 = none), the ISO it was asked with and the ISO really requested per frame. */
@@ -358,7 +360,7 @@ final class Cam {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, t);
             b.set(CaptureRequest.SENSOR_SENSITIVITY, s);
-            b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(t, 33333333L));
+            b.set(CaptureRequest.SENSOR_FRAME_DURATION, capture && lxShortFrame() && t > i.exp.getUpper() ? 33333333L : Math.max(t, 33333333L));
         }
         // white balance
         int[] presets = {CameraMetadata.CONTROL_AWB_MODE_AUTO, CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT, CameraMetadata.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT,

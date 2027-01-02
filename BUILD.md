@@ -1,4 +1,4 @@
-# UltraZoom SR – build notes (v1.19.0)
+# UltraZoom SR – build notes (v1.20.0)
 
 Android app written in Java (no AndroidX, no Gradle). Since v1.9.0 the 3D scan uses OpenCV 4.10.0 (prebuilt, in `libs/`), so the APK carries native libraries for arm64-v8a only. Package `app.ultrazoom.sr`, minSdk 29, targetSdk 34.
 

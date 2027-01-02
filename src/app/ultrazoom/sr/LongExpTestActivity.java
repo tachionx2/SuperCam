@@ -47,7 +47,10 @@ import java.util.Locale;
  */
 public class LongExpTestActivity extends Activity implements TextureView.SurfaceTextureListener {
     private static final long T = 2000000000L;
-    private static final String[] NAME = {"reference, longest declared time", "STILL request, YUV picture", "STILL request, JPEG picture", "MANUAL request, YUV picture", "MANUAL request, JPEG picture", "STILL request, YUV, all automatic control off", "preview stream itself at 2 s", "STILL request, YUV, preview left running"};
+    private static final String[] NAME = {"reference, longest declared time", "STILL request, YUV picture", "STILL request, JPEG picture", "MANUAL request, YUV picture", "MANUAL request, JPEG picture", "STILL request, YUV, all automatic control off", "preview stream itself at 2 s", "STILL request, YUV, preview left running", "STILL request, YUV, frame duration left to the camera"};
+    /** Order of the tests: the one that crashed the camera on a Galaxy A33 (MANUAL + JPEG) goes last, so that it cannot stop the others. */
+    private static final int[] ORDER = {0, 1, 2, 3, 5, 6, 7, 8, 4};
+    private int reopens, active = -1; private boolean headerDone;   // active: position of the test in flight, -1 between tests
     private final Handler ui = new Handler(Looper.getMainLooper());
     private HandlerThread camT; private Handler camH;
     private TextureView tv; private TextView log; private Ui.LedButton go;
@@ -83,7 +86,7 @@ public class LongExpTestActivity extends Activity implements TextureView.Surface
     private void start() {
         if (running || camH == null) return;
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { log.setText(Ui.s("Camera permission missing", "Manca il permesso per la fotocamera")); return; }
-        running = true; rep.setLength(0); winner = 0; step = 0;
+        running = true; rep.setLength(0); winner = 0; step = 0; reopens = 0; headerDone = false;
         camH.post(new Runnable() { public void run() { open(); } });
     }
 
@@ -93,13 +96,14 @@ public class LongExpTestActivity extends Activity implements TextureView.Surface
             if (camId == null) for (String id : cm.getCameraIdList()) { Integer f = cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING); if (f != null && f == CameraCharacteristics.LENS_FACING_BACK) { camId = id; break; } }
             CameraCharacteristics ch = cm.getCameraCharacteristics(camId); StreamConfigurationMap map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             exp = ch.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE); iso = ch.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
-            say(android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL + ", Android " + android.os.Build.VERSION.RELEASE + ", camera id " + camId);
+            if (!headerDone) say(android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL + ", Android " + android.os.Build.VERSION.RELEASE + ", camera id " + camId);
             if (exp == null || iso == null || map == null) { fin(Ui.s("This camera gives no manual control at all.", "Questa fotocamera non d\u00E0 alcun controllo manuale.")); return; }
-            say(Ui.s("declared: ", "dichiarato: ") + ex(exp.getLower()) + " - " + ex(exp.getUpper()) + ", ISO " + iso.getLower() + " - " + iso.getUpper());
+            if (!headerDone) say(Ui.s("declared: ", "dichiarato: ") + ex(exp.getLower()) + " - " + ex(exp.getUpper()) + ", ISO " + iso.getLower() + " - " + iso.getUpper());
             // other camera ids the system answers for, besides the listed ones (some phones keep fuller cameras there)
             StringBuilder hid = new StringBuilder(); java.util.List<String> listed = Arrays.asList(cm.getCameraIdList());
             for (int k = 0; k <= 130; k++) { String id = String.valueOf(k); if (listed.contains(id)) continue; try { CameraCharacteristics c2 = cm.getCameraCharacteristics(id); Range<Long> e2 = c2.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE); Integer f2 = c2.get(CameraCharacteristics.LENS_FACING); hid.append(" id ").append(id).append(f2 != null && f2 == CameraCharacteristics.LENS_FACING_FRONT ? " front" : " back").append(" max ").append(e2 == null ? "?" : ex(e2.getUpper())).append(';'); } catch (Throwable t) { /* no such camera */ } }
-            say(Ui.s("unlisted cameras:", "fotocamere non elencate:") + (hid.length() == 0 ? Ui.s(" none", " nessuna") : hid.toString()));
+            if (!headerDone) say(Ui.s("unlisted cameras:", "fotocamere non elencate:") + (hid.length() == 0 ? Ui.s(" none", " nessuna") : hid.toString()));
+            headerDone = true;
             ys = pick(map.getOutputSizes(ImageFormat.YUV_420_888)); js = pick(map.getOutputSizes(ImageFormat.JPEG)); pv = pick(map.getOutputSizes(SurfaceTexture.class));
             yuv = ImageReader.newInstance(ys.getWidth(), ys.getHeight(), ImageFormat.YUV_420_888, 3); jpg = ImageReader.newInstance(js.getWidth(), js.getHeight(), ImageFormat.JPEG, 2);
             ImageReader.OnImageAvailableListener l = new ImageReader.OnImageAvailableListener() { public void onImageAvailable(ImageReader r) { image(r); } };
@@ -107,7 +111,15 @@ public class LongExpTestActivity extends Activity implements TextureView.Surface
             cm.openCamera(camId, new CameraDevice.StateCallback() {
                 public void onOpened(CameraDevice d) { dev = d; session(); }
                 public void onDisconnected(CameraDevice d) { d.close(); dev = null; }
-                public void onError(CameraDevice d, int e) { d.close(); dev = null; fin("camera error " + e); }
+                public void onError(CameraDevice d, int e) {
+                    // a way of asking that the camera cannot take: note it, restart the camera and go on with the next one
+                    try { d.close(); } catch (Throwable t) { /* closing */ } dev = null; sess = null;
+                    if (!running) return;
+                    if (active >= 0) { int k = ORDER[active]; say(k + ". " + NAME[k] + ": " + Ui.s("the camera stopped with error ", "la fotocamera si \u00E8 fermata con errore ") + e + "  ->  no"); step = active + 1; active = -1; }
+                    else say(Ui.s("(camera restarted after error ", "(fotocamera riavviata dopo l'errore ") + e + ")");
+                    if (++reopens > 4) { verdict(); return; }
+                    close(); camH.postDelayed(new Runnable() { public void run() { if (running) open(); } }, 1500);
+                }
             }, camH);
         } catch (Throwable t) { fin("open: " + t); }
     }
@@ -140,16 +152,17 @@ public class LongExpTestActivity extends Activity implements TextureView.Surface
     /** Run test number `step` (0 = reference). */
     private void next() {
         if (!running || dev == null || sess == null) return;
-        if (step >= NAME.length) { verdict(); return; }
-        final int k = step; resExp = 0; resDur = 0; bright = -1; frames = 0; elapsed = 0;
+        if (step >= ORDER.length) { verdict(); return; }
+        final int pos = step, k = ORDER[pos]; active = pos; resExp = 0; resDur = 0; bright = -1; frames = 0; elapsed = 0;
         try {
             long t = k == 0 ? exp.getUpper() : T; boolean jpeg = k == 2 || k == 4; int tpl = k == 3 || k == 4 ? CameraDevice.TEMPLATE_MANUAL : k == 6 ? CameraDevice.TEMPLATE_PREVIEW : CameraDevice.TEMPLATE_STILL_CAPTURE;
             CaptureRequest.Builder b = dev.createCaptureRequest(tpl); b.addTarget(jpeg ? jpg.getSurface() : yuv.getSurface()); manual(b, t);
+            if (k == 8) b.set(CaptureRequest.SENSOR_FRAME_DURATION, 33333333L);
             if (k == 5) b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_OFF);
             if (k == 6) { b.addTarget(pvSurface); t0 = SystemClock.elapsedRealtime(); sess.setRepeatingRequest(b.build(), cb, camH); }
             else { if (k != 7) try { sess.stopRepeating(); } catch (Throwable e) { /* go on */ } if (k != 7) Thread.sleep(250); t0 = SystemClock.elapsedRealtime(); sess.capture(b.build(), cb, camH); }
-        } catch (Throwable t) { say(k + ". " + NAME[k] + ": " + Ui.s("not allowed (", "non ammesso (") + t.getClass().getSimpleName() + ")"); step++; preview(); camH.postDelayed(new Runnable() { public void run() { next(); } }, 600); return; }
-        camH.postDelayed(new Runnable() { public void run() { if (step == k) done(k, true); } }, k == 6 ? 14000 : 9000);   // no picture in time
+        } catch (Throwable t) { say(k + ". " + NAME[k] + ": " + Ui.s("not allowed (", "non ammesso (") + t.getClass().getSimpleName() + ")"); step++; active = -1; preview(); camH.postDelayed(new Runnable() { public void run() { next(); } }, 600); return; }
+        camH.postDelayed(new Runnable() { public void run() { if (running && step == pos) done(pos, true); } }, k == 6 ? 14000 : 9000);   // no picture in time
     }
 
     private void image(ImageReader r) {
@@ -158,15 +171,15 @@ public class LongExpTestActivity extends Activity implements TextureView.Surface
             im = r.acquireLatestImage(); if (im == null) return; double m;
             if (im.getFormat() == ImageFormat.JPEG) { ByteBuffer bb = im.getPlanes()[0].getBuffer(); byte[] d = new byte[bb.remaining()]; bb.get(d); BitmapFactory.Options o = new BitmapFactory.Options(); o.inSampleSize = 8; Bitmap bm = BitmapFactory.decodeByteArray(d, 0, d.length, o); long s = 0; int n = 0; for (int y = 0; y < bm.getHeight(); y += 2) for (int x = 0; x < bm.getWidth(); x += 2) { s += (bm.getPixel(x, y) >> 8) & 255; n++; } bm.recycle(); m = s / (double) Math.max(1, n); }
             else { Image.Plane p = im.getPlanes()[0]; ByteBuffer bb = p.getBuffer(); int rs = p.getRowStride(), w = im.getWidth(), h = im.getHeight(); long s = 0; int n = 0; for (int y = 0; y < h; y += 8) for (int x = 0; x < w; x += 8) { s += bb.get(y * rs + x) & 255; n++; } m = s / (double) Math.max(1, n); }
-            final int k = step; frames++;
+            final int pos = step; if (pos >= ORDER.length) return; final int k = ORDER[pos]; frames++;
             if (k == 6) { if (frames < 3) { if (frames == 2) t0 = SystemClock.elapsedRealtime(); return; } }   // stream: time between the 2nd and the 3rd frame
             bright = m; elapsed = SystemClock.elapsedRealtime() - t0;
-            camH.postDelayed(new Runnable() { public void run() { if (step == k) done(k, false); } }, 300);   // let the metadata arrive
+            camH.postDelayed(new Runnable() { public void run() { if (running && step == pos) done(pos, false); } }, 300);   // let the metadata arrive
         } catch (Throwable t) { /* next frame */ } finally { if (im != null) im.close(); }
     }
 
-    private void done(int k, boolean timeout) {
-        if (step != k) return; step++;
+    private void done(int pos, boolean timeout) {
+        if (step != pos || dev == null) return; final int k = ORDER[pos]; step++; active = -1;
         if (k == 0) { refBright = bright; say("0. " + NAME[0] + " (" + ex(exp.getUpper()) + ", ISO " + iso.getLower() + "): " + (timeout ? Ui.s("no picture", "nessuna immagine") : Ui.s("brightness ", "luminosit\u00E0 ") + String.format(Locale.US, "%.0f / 255", bright)));
             if (timeout || refBright < 0) { fin(Ui.s("The reference shot failed: the test cannot go on.", "Lo scatto di riferimento non \u00E8 riuscito: la prova non pu\u00F2 continuare.")); return; }
             if (refBright > 150) say(Ui.s("   (scene too bright for a sure answer: better repeat it on a darker subject)", "   (scena troppo luminosa per una risposta sicura: meglio ripetere su un soggetto pi\u00F9 scuro)")); }
@@ -179,9 +192,10 @@ public class LongExpTestActivity extends Activity implements TextureView.Surface
     }
 
     private void verdict() {
+        if (!running) return;
         say("");
-        if (winner == 0) say(Ui.s("RESULT: this phone does not give apps exposures longer than it declares, in none of the seven ways. Long exposures stay composite (several frames added up).", "RISULTATO: questo telefono non concede alle app pose pi\u00F9 lunghe di quelle dichiarate, in nessuno dei sette modi. Le pose lunghe restano composte (pi\u00F9 scatti sommati)."));
-        else if (winner == 1 || winner == 3 || winner == 5 || winner == 7) say(Ui.s("RESULT: way " + winner + " gives real long exposures. From now on the shutter times marked * are real single exposures (reopen the camera).", "RISULTATO: il modo " + winner + " d\u00E0 pose lunghe vere. Da ora i tempi segnati con * sono vere pose singole (riapri la fotocamera)."));
+        if (winner == 0) say(Ui.s("RESULT: this phone does not give apps exposures longer than it declares, in none of the ways tried. Long exposures stay composite (several frames added up).", "RISULTATO: questo telefono non concede alle app pose pi\u00F9 lunghe di quelle dichiarate, in nessuno dei modi provati. Le pose lunghe restano composte (pi\u00F9 scatti sommati)."));
+        else if (winner == 1 || winner == 3 || winner == 5 || winner == 7 || winner == 8) say(Ui.s("RESULT: way " + winner + " gives real long exposures. From now on the shutter times marked * are real single exposures (reopen the camera).", "RISULTATO: il modo " + winner + " d\u00E0 pose lunghe vere. Da ora i tempi segnati con * sono vere pose singole (riapri la fotocamera)."));
         else say(Ui.s("RESULT: way " + winner + " gives real long exposures, but the main camera cannot use that way yet: send this screen to the developer.", "RISULTATO: il modo " + winner + " d\u00E0 pose lunghe vere, ma la fotocamera principale non sa ancora usarlo: manda questa schermata allo sviluppatore."));
         Ui.prefs(this).edit().putInt("lxVariant", winner).putString("lxReport", rep.toString()).apply();
         fin(null);
